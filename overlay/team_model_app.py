@@ -129,8 +129,10 @@ def labels(game_id, jersey):
             lab[k] = "other"
     sl = gdir(game_id) / "sort" / "labels.json"
     hand = json.loads(sl.read_text()) if sl.exists() else {}
-    for c in ("them", "ref"):
-        if sum(v == c for v in hand.values()) >= 40:   # enough clean examples: stop trusting the rules for it
+    # Auto "ref" labels were mostly wrong (42% vs Eric's sorts), so enough hand refs replace them.
+    # Auto "them" labels were 93% right and dropping them halved recall on the other team, so they stay.
+    for c in ("ref",):
+        if sum(v == c for v in hand.values()) >= 40:
             lab = {k: v for k, v in lab.items() if v != c}
     fx = json.loads((rink / "team_fix.json").read_text()) if (rink / "team_fix.json").exists() else {}
     for k, v in fx.items():
@@ -217,7 +219,8 @@ def predict_tracks(m, head, ids, X, prep):
 
 
 @app.function(image=image, gpu="L4", volumes={str(DATA): vol}, cpu=8, memory=65536, timeout=3 * 3600)
-def train(jersey: str, train_games: list, test_games: list, epochs: int = 6) -> dict:
+def train(jersey: str, train_games: list, test_games: list, epochs: int = 6, holdout: dict = None) -> dict:
+    """holdout {track: label}: kept out of training and scored afterwards; the model is then NOT saved."""
     import numpy as np
     import torch
     dev = "cuda"
@@ -227,6 +230,8 @@ def train(jersey: str, train_games: list, test_games: list, epochs: int = 6) -> 
     for g in train_games:
         ids, X = load_crops(g)
         lab = labels(g, jersey)
+        if holdout:
+            lab = {k: v for k, v in lab.items() if k not in holdout}
         sel = np.array([lab.get(str(i)) is not None for i in ids])
         Xs.append(X[sel])
         ys.append([CLASSES.index(lab[str(i)]) for i in ids[sel]])
@@ -234,6 +239,15 @@ def train(jersey: str, train_games: list, test_games: list, epochs: int = 6) -> 
     X, y = np.concatenate(Xs), np.concatenate(ys)
     m = backbone().to(dev)
     head = finetune(m, X, y, epochs, prep)
+    if holdout:
+        g = train_games[0]
+        ids, Xg = load_crops(g)
+        keep = np.isin(ids, list(holdout))
+        pred = predict_tracks(m, head, ids[keep], Xg[keep], prep)
+        top = {k: CLASSES[int(np.argmax(p))] for k, p in pred.items()}
+        res = {c: [int(sum(top[k] == c for k in top if holdout[k] == c)), int(sum(holdout[k] == c for k in top))] for c in CLASSES}
+        return {"holdout_right": int(sum(top[k] == holdout[k] for k in top)), "holdout_n": len(top), "by_class": res,
+                "pred": top}
     torch.save({"model": m.state_dict(), "head": head.state_dict(), "classes": CLASSES, "jersey": jersey,
                 "trained_on": train_games}, DATA / "models" / f"team_{jersey}.pt")
     report = {"train_labels": stats}
