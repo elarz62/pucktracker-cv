@@ -127,9 +127,17 @@ def labels(game_id, jersey):
             lab[k] = "ours"
         elif v == "x":
             lab[k] = "other"
+    sl = gdir(game_id) / "sort" / "labels.json"
+    hand = json.loads(sl.read_text()) if sl.exists() else {}
+    for c in ("them", "ref"):
+        if sum(v == c for v in hand.values()) >= 40:   # enough clean examples: stop trusting the rules for it
+            lab = {k: v for k, v in lab.items() if v != c}
     fx = json.loads((rink / "team_fix.json").read_text()) if (rink / "team_fix.json").exists() else {}
     for k, v in fx.items():
         lab[k] = {"x": "other", "r": "ref"}.get(v, "ours" if v == ours_code else "them")
+    for k, v in hand.items():
+        if v in CLASSES:
+            lab[k] = v
     return lab
 
 
@@ -246,6 +254,64 @@ def train(jersey: str, train_games: list, test_games: list, epochs: int = 6) -> 
                          "split": {c: sum(v == c for v in top.values()) for c in CLASSES}}
     vol.commit()
     return report
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=4, memory=16384, timeout=3600)
+def make_sort_pool(game_id: str, n: int = 600) -> dict:
+    """Players worth a hand label: tracks that became dots on the rink, not already tagged or fixed,
+    mixing the model's least sure calls with its 'them' and 'ref' calls (the classes with no hand labels).
+    Writes /data/games/<id>/sort/pool.json and a 3-crop thumbnail per player."""
+    import cv2
+    import numpy as np
+    vol.reload()
+    rink = gdir(game_id) / "rink"
+    dots = json.loads((rink / "dots.json").read_text())
+    on_ice = {k for v in dots.values() for k in v}
+    pred = json.loads((rink / "team_pred.json").read_text())["tracks"] if (rink / "team_pred.json").exists() else {}
+    tags = json.loads((gdir(game_id) / "tags.json").read_text()) if (gdir(game_id) / "tags.json").exists() else {}
+    fx = json.loads((rink / "team_fix.json").read_text()) if (rink / "team_fix.json").exists() else {}
+    ids, ims = load_crops(game_id)
+    cnt = {}
+    for i in ids:
+        cnt[str(i)] = cnt.get(str(i), 0) + 1
+    cand = [k for k in on_ice if k not in tags and k not in fx and cnt.get(k, 0) >= 3]
+    rng = np.random.default_rng(0)
+    rng.shuffle(cand)
+    guess = {k: CLASSES[int(np.argmax(pred[k]))] if k in pred else "ours" for k in cand}
+    sure = {k: max(pred[k]) if k in pred else 0.0 for k in cand}
+    pick = []
+    for k in sorted(cand, key=lambda k: sure[k])[: int(n * 0.35)]:
+        pick.append(k)
+    for c, share in (("them", 0.3), ("ref", 0.2), ("ours", 0.15)):
+        pick += [k for k in cand if guess[k] == c and k not in pick][: int(n * share)]
+    pick = list(dict.fromkeys(pick))[:n]
+    rng.shuffle(pick)
+    out = gdir(game_id) / "sort"
+    out.mkdir(parents=True, exist_ok=True)
+    order = np.argsort(ids, kind="stable")
+    ids_s = ids[order]
+    for k in pick:
+        a, b = np.searchsorted(ids_s, k, "left"), np.searchsorted(ids_s, k, "right")
+        sel = order[a:b][np.linspace(0, b - a - 1, 3).astype(int)]
+        strip = np.hstack([ims[j] for j in sel])
+        cv2.imwrite(str(out / f"{k.replace(':', '_')}.jpg"), cv2.cvtColor(strip, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 88])
+    (out / "pool.json").write_text(json.dumps([{"track": k, "guess": guess[k]} for k in pick]))
+    vol.commit()
+    return {"pool": len(pick), "by_guess": {c: sum(guess[k] == c for k in pick) for c in CLASSES}}
+
+
+@app.function(image=image, volumes={str(DATA): vol}, timeout=4 * 3600)
+def retrain(jersey: str, games: list) -> dict:
+    """Retrain the jersey model on every labeled game (tags, fixes, sorted players), then rebuild the rink views."""
+    vol.reload()
+    rep = train.remote(jersey, games, [])
+    build = modal.Function.from_name("pucktracker-rink", "build")
+    for g in games:
+        if (gdir(g) / "rink" / "chunks.pkl").exists():   # only games that already have a rink view
+            build.remote(g, only_produce=True)
+    (DATA / "models" / f"team_{jersey}_last.json").write_text(json.dumps({"done": __import__("time").time(), "report": rep}))
+    vol.commit()
+    return rep
 
 
 @app.local_entrypoint()

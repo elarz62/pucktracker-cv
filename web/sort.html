@@ -1,0 +1,135 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sort Players</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#eef1f4; --panel:#ffffff; --fg:#17202a; --muted:#5b6774; --line:#d5dbe2; --accent:#1f5fae;
+  --ours:#17202a; --them:#2f6fe0; --ref:#7a5a00; --other:#8a3b3b; --skip:#6b7580;
+  --display:"Barlow Condensed","Arial Narrow",sans-serif; --body:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#10151b; --panel:#18202a; --fg:#e8edf2; --muted:#9aa7b4; --line:#2a3441; --accent:#6aa5f0;
+  --ours:#e8edf2; --them:#6aa5f0; --ref:#e0b84a; --other:#e08a8a; --skip:#9aa7b4; color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10151b; --panel:#18202a; --fg:#e8edf2; --muted:#9aa7b4; --line:#2a3441; --accent:#6aa5f0;
+  --ours:#e8edf2; --them:#6aa5f0; --ref:#e0b84a; --other:#e08a8a; --skip:#9aa7b4; color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.5}
+.wrap{max-width:1400px;margin:0 auto;padding:20px 16px 60px;display:grid;gap:16px}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px}
+h1{font-family:var(--display);font-weight:700;font-size:2rem;letter-spacing:.02em;margin:0;text-transform:uppercase}
+.sub{color:var(--muted);margin:0;max-width:75ch}
+.bar{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;position:sticky;top:0;z-index:5}
+.count{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.tally{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:14px}
+.tally b{font-family:var(--mono);color:var(--fg);font-weight:500}
+.btn{font:500 14px var(--body);border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:7px 14px;border-radius:6px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn:disabled{opacity:.5;cursor:default}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.status{font-size:13px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.card{background:var(--panel);border:2px solid var(--line);border-radius:8px;padding:8px;display:grid;gap:8px;cursor:pointer}
+.card.focus{border-color:var(--accent)}
+.card img{width:100%;aspect-ratio:252/168;object-fit:contain;background:#000;border-radius:4px;display:block}
+.card .row{display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
+.card .row button{font:600 12px var(--body);padding:7px 2px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer;white-space:nowrap}
+.card .row button[aria-pressed="true"]{color:#fff;border-color:transparent}
+.card .row button[data-l="ours"][aria-pressed="true"]{background:#17202a}
+.card .row button[data-l="them"][aria-pressed="true"]{background:#2f6fe0}
+.card .row button[data-l="ref"][aria-pressed="true"]{background:#7a5a00}
+.card .row button[data-l="other"][aria-pressed="true"]{background:#8a3b3b}
+.card .row button[data-l="skip"][aria-pressed="true"]{background:#6b7580}
+.card.done img{opacity:.55}
+.help{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 16px;display:grid;gap:6px}
+.help p{margin:0;max-width:80ch}
+kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:var(--bg)}
+.pager{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+@media (max-width:520px){.card .row button{font-size:11px}}
+</style></head><body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Sort players</h1>
+      <p class="sub" id="sub">Each card is one player from the game, three moments of their track. Tap who they are.</p>
+    </div>
+    <a class="btn" href="/rink">Back to rink view</a>
+  </header>
+
+  <section class="help">
+    <p><b>Ours</b> = our jersey (<span id="oursColor">white</span>). <b>Them</b> = the other team. <b>Ref</b> = referee. <b>Not player</b> = coach, fan, or no person. Label the player <b>centered</b> in the pictures. <b>Mixed</b> = the centered player changes between pictures; skip it.</p>
+    <p class="status">Keys: <kbd>1</kbd> Ours <kbd>2</kbd> Them <kbd>3</kbd> Ref <kbd>4</kbd> Not player <kbd>5</kbd> Mixed, then it moves to the next card. Every tap saves right away. About 200 taps, with at least 40 Them and 40 Refs, is plenty for a retrain.</p>
+  </section>
+
+  <div class="bar" role="status">
+    <span class="count" id="count">Loading…</span>
+    <span class="tally" id="tally"></span>
+    <span style="flex:1"></span>
+    <button class="btn primary" id="retrain">Retrain model</button>
+    <span class="status" id="rstate"></span>
+  </div>
+
+  <div class="grid" id="grid"></div>
+  <div class="pager">
+    <button class="btn" id="prev">Previous 24</button>
+    <span class="status" id="pageInfo"></span>
+    <button class="btn" id="next">Next 24</button>
+  </div>
+</div>
+<script>
+const GAME=new URLSearchParams(location.search).get('game')||'2026-09-26';
+const PER=24, LABELS=[['ours','Ours'],['them','Them'],['ref','Ref'],['other','Not player'],['skip','Mixed']];
+let POOL=[], LAB={}, page=0, focus=0, JERSEY='white';
+const $=id=>document.getElementById(id);
+async function load(){
+  const r=await fetch(`/api/games/${GAME}/sort/pool`); if(!r.ok){$('count').textContent='Could not load players. Reload the page.';return}
+  const d=await r.json(); POOL=d.pool; LAB=d.labels||{}; JERSEY=d.jersey;
+  $('oursColor').textContent=JERSEY;
+  // start on the first page with unlabeled cards
+  const first=POOL.findIndex(p=>!LAB[p.track]); page=first<0?0:Math.floor(first/PER);
+  render(); tally();
+  if(d.last_retrain) $('rstate').textContent=`Last retrain finished ${new Date(d.last_retrain*1000).toLocaleString()}.`;
+}
+function tally(){
+  const n=Object.keys(LAB).length, c=k=>Object.values(LAB).filter(v=>v===k).length;
+  $('count').textContent=`${n} of ${POOL.length} sorted`;
+  $('tally').innerHTML=LABELS.map(([k,l])=>`<span>${l} <b>${c(k)}</b></span>`).join('');
+}
+function render(){
+  const g=$('grid'); g.innerHTML='';
+  const items=POOL.slice(page*PER,(page+1)*PER);
+  items.forEach((p,i)=>{
+    const c=document.createElement('div'); c.className='card'+(LAB[p.track]?' done':'')+(i===focus?' focus':''); c.dataset.i=i;
+    c.innerHTML=`<img alt="Player ${p.track}, three moments" loading="lazy" src="/api/games/${GAME}/sort/img/${p.track.replace(':','_')}.jpg">
+      <div class="row">${LABELS.map(([k,l])=>`<button data-l="${k}" aria-pressed="${LAB[p.track]===k}">${l}</button>`).join('')}</div>`;
+    c.querySelectorAll('button').forEach(b=>b.onclick=e=>{e.stopPropagation(); setLabel(i,b.dataset.l)});
+    c.onclick=()=>{focus=i; markFocus()};
+    g.appendChild(c);
+  });
+  const pages=Math.ceil(POOL.length/PER);
+  $('pageInfo').textContent=`Page ${page+1} of ${pages}`; $('prev').disabled=page===0; $('next').disabled=page>=pages-1;
+}
+function markFocus(){document.querySelectorAll('.card').forEach((c,i)=>c.classList.toggle('focus',i===focus)); const c=document.querySelectorAll('.card')[focus]; if(c) c.scrollIntoView({block:'nearest'})}
+async function setLabel(i,l){
+  const p=POOL[page*PER+i]; if(!p) return;
+  const prev=LAB[p.track], val=prev===l?null:l;   // tapping the same label again clears it
+  if(val) LAB[p.track]=val; else delete LAB[p.track];
+  const c=document.querySelectorAll('.card')[i];
+  c.classList.toggle('done',!!val); c.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===val));
+  tally();
+  if(val){ focus=Math.min(i+1, document.querySelectorAll('.card').length-1); markFocus();
+    if(i===document.querySelectorAll('.card').length-1 && POOL.slice(page*PER,(page+1)*PER).every(q=>LAB[q.track])) setTimeout(()=>{if((page+1)*PER<POOL.length){page++;focus=0;render();scrollTo(0,0)}},350) }
+  try{const r=await fetch(`/api/games/${GAME}/sort/label`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({track:p.track,label:val})}); if(!r.ok) throw 0}
+  catch(_){ if(prev) LAB[p.track]=prev; else delete LAB[p.track]; render(); tally(); $('rstate').textContent='That tap did not save. Check your connection and tap again.' }
+}
+$('prev').onclick=()=>{page--;focus=0;render();scrollTo(0,0)};
+$('next').onclick=()=>{page++;focus=0;render();scrollTo(0,0)};
+document.addEventListener('keydown',e=>{const k=+e.key; if(k>=1&&k<=5){e.preventDefault(); setLabel(focus,LABELS[k-1][0])}
+  if(e.key==='ArrowRight'){focus=Math.min(focus+1,document.querySelectorAll('.card').length-1);markFocus()}
+  if(e.key==='ArrowLeft'){focus=Math.max(focus-1,0);markFocus()}});
+$('retrain').onclick=async()=>{
+  const b=$('retrain'); b.disabled=true; $('rstate').textContent='Retraining on a GPU with every label so far. This takes about 15 to 20 minutes; the rink view updates by itself when done.';
+  try{const r=await fetch(`/api/games/${GAME}/sort/retrain`,{method:'POST'}); if(!r.ok) throw 0}
+  catch(_){b.disabled=false; $('rstate').textContent='Could not start the retrain. Try again.'}
+};
+load();
+</script></body></html>

@@ -402,6 +402,95 @@ def web():
         headers.update({"Content-Range": f"bytes {start}-{end}/{size}", "Content-Length": str(end - start + 1)})
         return StreamingResponse(chunks(), status_code=206, headers=headers)
 
+    # ------------------------------------------------ player sorting (hand labels for the team model)
+    import threading
+    SORT_LOCK = threading.Lock()
+    SORT_LABELS = {}
+
+    def vread(path: str):
+        try:
+            return b"".join(vol.read_file(path))
+        except Exception:
+            p = DATA / path
+            return p.read_bytes() if p.exists() else None
+
+    def sort_labels(game_id: str) -> dict:
+        if game_id not in SORT_LABELS:
+            SORT_LABELS[game_id] = json.loads(vread(f"games/{game_id}/sort/labels.json") or b"{}")
+        return SORT_LABELS[game_id]
+
+    def jersey_of(game_id: str) -> str:
+        g = json.loads((game_dir(game_id) / "game.json").read_text())
+        return "blue" if str(g.get("team_color", "white")).startswith("b") else "white"
+
+    @api.get("/sort")
+    def sort_page(req: Request):
+        if req.query_params.get("k") in keys:
+            r = RedirectResponse("/sort", 303)
+            r.set_cookie("pt", req.query_params["k"], max_age=365 * 86400, httponly=True, secure=True, samesite="lax")
+            return r
+        check(req)
+        return HTMLResponse((pathlib.Path("/root/web") / "sort.html").read_text())
+
+    @api.get("/api/games/{game_id}/sort/pool")
+    def sort_pool(game_id: str, req: Request):
+        check(req)
+        if game_id not in game_ids():
+            raise HTTPException(404)
+        pool = json.loads(vread(f"games/{game_id}/sort/pool.json") or b"[]")
+        with SORT_LOCK:
+            labels = dict(sort_labels(game_id))
+        last = json.loads(vread(f"models/team_{jersey_of(game_id)}_last.json") or b"{}")
+        return JSONResponse({"jersey": jersey_of(game_id), "pool": [{"track": p["track"]} for p in pool],
+                             "labels": labels, "last_retrain": last.get("done")}, headers={"Cache-Control": "no-store"})
+
+    @api.get("/api/games/{game_id}/sort/img/{name}")
+    def sort_img(game_id: str, name: str, req: Request):
+        check(req)
+        if game_id not in game_ids() or not name.replace("_", "").replace(".jpg", "").isdigit():
+            raise HTTPException(404)
+        data = vread(f"games/{game_id}/sort/{name}")
+        if data is None:
+            raise HTTPException(404)
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    @api.post("/api/games/{game_id}/sort/label")
+    async def sort_label(game_id: str, req: Request):
+        """Body {"track": "0:123", "label": "ours|them|ref|other|skip"}; label null clears it."""
+        check(req)
+        body = await req.json()
+        track, label = str(body.get("track", "")), body.get("label")
+        if game_id not in game_ids() or ":" not in track or label not in (None, "ours", "them", "ref", "other", "skip"):
+            raise HTTPException(400)
+        with SORT_LOCK:
+            labels = sort_labels(game_id)
+            if label is None:
+                labels.pop(track, None)
+            else:
+                labels[track] = label
+            d = game_dir(game_id) / "sort"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "labels.json").write_text(json.dumps(labels))
+            vol.commit()
+            n = len(labels)
+        return {"ok": True, "count": n}
+
+    @api.post("/api/games/{game_id}/sort/retrain")
+    def sort_retrain(game_id: str, req: Request):
+        """Retrain this jersey's team model on every game in that jersey, then rebuild their rink views."""
+        check(req)
+        if game_id not in game_ids():
+            raise HTTPException(404)
+        j = jersey_of(game_id)
+        def has_crops(g):
+            try:
+                return any(e.path.endswith("team_crops_0.npz") for e in vol.listdir(f"games/{g}"))
+            except Exception:
+                return False
+        games = [g for g in game_ids() if jersey_of(g) == j and has_crops(g)] or [game_id]
+        modal.Function.from_name("pucktracker-teammodel", "retrain").spawn(j, games)
+        return {"ok": True, "jersey": j, "games": games}
+
     @api.get("/rink")
     def rink_page(req: Request):
         if req.query_params.get("k") in keys:
