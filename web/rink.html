@@ -203,7 +203,7 @@ function trailFor(t,secs){const tr=new Map(); for(const m of new Set([Math.floor
   const i0=idxIn(D.times,t-secs), i1=idxIn(D.times,t); for(let i=Math.max(i0,0);i<=i1;i++){ if(D.times[i]<t-secs||D.times[i]>t) continue; for(const [id,p] of D.maps[i]){ const tm=DOTFIX[id]||p[3]; if(tm==='x') continue; if(!tr.has(id)) tr.set(id,[]); tr.get(id).push([p[1],p[2],tm]) }}} return tr}
 function camAt(t){const D=MIN[Math.floor(t/60)]; if(!D||!D.cam_t.length) return null; const i=idxIn(D.cam_t,t); return {H:D.H[i],foot:D.foot[i],good:D.good[i]}}
 const teamColor=c=>c==='w'?css('--us'):c==='b'?css('--them'):c==='r'?css('--ref'):'#9aa3ad';
-function applyH(H,x,y){const X=H[0]*x+H[1]*y+H[2],Y=H[3]*x+H[4]*y+H[5],Z=H[6]*x+H[7]*y+H[8];if(Z<=0)return null;let u=(X/Z-960)/960,v=(Y/Z-540)/960;const k=META.k1||0,q=u*u+v*v; if(q>2.2)return null; const r=1+k*q;return [u*r*960+960,v*r*960+540]}
+function applyH(H,x,y){const X=H[0]*x+H[1]*y+H[2],Y=H[3]*x+H[4]*y+H[5],Z=H[6]*x+H[7]*y+H[8];if(Z<=0)return null;let u=(X/Z-960)/960,v=(Y/Z-540)/960;const k=META.k1||0,k2=META.k2||0,q=u*u+v*v; if(q>2.2||1+3*k*q+5*k2*q*q<=0.05)return null; const r=1+k*q+k2*q*q;return [u*r*960+960,v*r*960+540]}
 function draw(){
   const t=vid.currentTime||0;
   scrub.value=t; clock.textContent=`${fmt(t)} / ${fmt(META?META.duration:0)}`;

@@ -52,18 +52,27 @@ def Pcam(r, f, C):
     return K @ Rot.from_rotvec(r).as_matrix() @ np.c_[np.eye(3), -np.asarray(C)[:, None]]
 
 
-def dist(p, k1):
+def _k(k):
+    return (float(k[0]), float(k[1])) if isinstance(k, (tuple, list)) else (float(k), 0.0)
+
+
+def dist(p, k):
+    """Radial lens: k is k1 or (k1, k2), radius normalized by 960 px around the image center."""
     import numpy as np
+    k1, k2 = _k(k)
     u = (np.asarray(p, float) - [960, 540]) / 960.0
-    return u * (1 + k1 * (u ** 2).sum(-1, keepdims=True)) * 960 + [960, 540]
+    r2 = (u ** 2).sum(-1, keepdims=True)
+    return u * (1 + k1 * r2 + k2 * r2 ** 2) * 960 + [960, 540]
 
 
-def undist(p, k1):
+def undist(p, k):
     import numpy as np
+    k1, k2 = _k(k)
     q = (np.asarray(p, float) - [960, 540]) / 960.0
     u = q.copy()
-    for _ in range(15):
-        u = q / (1 + k1 * (u ** 2).sum(-1, keepdims=True))
+    for _ in range(20):
+        r2 = (u ** 2).sum(-1, keepdims=True)
+        u = q / (1 + k1 * r2 + k2 * r2 ** 2)
     return u * 960 + [960, 540]
 
 
@@ -71,7 +80,7 @@ class Mapper:
     def __init__(self, cfg, refdir):
         import cv2
         import numpy as np
-        self.cfg, self.C, self.k1 = cfg, np.array(cfg["C"]), cfg["k1"]
+        self.cfg, self.C, self.k1 = cfg, np.array(cfg["C"]), (cfg["k1"], cfg.get("k2", 0.0))
         b, dy = cfg["blue"], cfg["doty"]
         P = {"red": [], "blue": [], "yel": []}
         ys = np.arange(-W, W + .01, 0.5)
@@ -83,9 +92,18 @@ class Mapper:
             for sy in (-1, 1):
                 a = np.linspace(0, 2 * np.pi, 10, endpoint=False)
                 P["red"].append(np.c_[sx * (b - 5) + 0.9 * np.cos(a), sy * dy + 0.9 * np.sin(a)])
-        xs = np.arange(-40, 40.01, 0.5)
+        if cfg.get("goal_lines"):
+            g = cfg["goal"]
+            yg = np.arange(-W + 12, W - 12 + .01, 0.5)
+            for sx in (-1, 1):
+                P["red"].append(np.c_[np.full_like(yg, sx * g), yg])
+        xm = cfg.get("far_x", 40)
+        xs = np.arange(-xm, xm + .01, 0.5)
         P["yel"].append(np.c_[xs, np.full_like(xs, W)])
-        self.M = {k: np.vstack(v) for k, v in P.items()}
+        # drop line samples the near boards hide from a low camera (Sep 19: ice_y_min -30)
+        ymin = cfg.get("ice_y_min", -W - 1)
+        self.n_center = int((P["red"][0][:, 1] >= ymin).sum())
+        self.M = {k: (lambda a: a[a[:, 1] >= ymin])(np.vstack(v)) for k, v in P.items()}
         self.WG = {"red": 1.0, "blue": 0.7, "yel": 1.0}
         self.GRID = np.array([[x, y] for x in (200, 960, 1720) for y in (300, 650, 1000)], float)
         self.sift = cv2.SIFT_create(3000)
@@ -128,6 +146,13 @@ class Mapper:
         bb, gg, rr = cv2.split(im)
         m = {"red": rr - (gg + bb) / 2 > cfg["tred"], "blue": bb - (rr + gg) / 2 > cfg["tblue"],
              "yel": (rr + gg) / 2 - bb > cfg["tyel"]}
+        if cfg.get("blue_local"):
+            # faint blue lines on bright ice: compare blueness and darkness with the surrounding 31 px
+            bl = bb - (rr + gg) / 2
+            bgb = cv2.medianBlur(np.clip(bl + 50, 0, 255).astype(np.uint8), 31).astype(np.float32) - 50
+            gray = (bb + gg + rr) / 3
+            gbg = cv2.medianBlur(np.clip(gray, 0, 255).astype(np.uint8), 31).astype(np.float32)
+            m["blue"] = m["blue"] | (((bl - bgb) > 7) & (gbg - gray > 4))
         if cfg.get("far_blue"):
             m["yel"] = m["blue"].copy()
         occ = np.zeros(m["red"].shape, bool)
@@ -210,7 +235,7 @@ class Mapper:
         H = Hcam(x[:3], x[3], self.C)
         row = []
         for k in ("red", "blue", "yel"):
-            Pk = self.M[k] if k != "red" else self.M["red"][:171]
+            Pk = self.M[k] if k != "red" else self.M["red"][:self.n_center]
             p, ok = self.img(H, Pk)
             q = p * S
             d = dt[k]
@@ -239,10 +264,10 @@ class Mapper:
         return self.pose_from_H(__import__("numpy").r_[rr, rf], Hn), Hn
 
 
-def score(q):
+def score(q, w=(1.0, 0.3, 1.0)):
     import numpy as np
     r, b, y = [0 if np.isnan(v) else v for v in q]
-    return r + y + 0.3 * b
+    return w[0] * r + w[1] * b + w[2] * y
 
 
 @app.function(image=image, volumes={str(DATA): vol}, cpu=2, memory=6144, timeout=3600)
@@ -284,7 +309,7 @@ def map_chunk(game_id: str, part: int, file: str, t0: float, t1: float, fps_src:
                 Hp = step @ Hcam(x[:3], x[3], mp.C)
                 xc = mp.refine(x, Hp, dt, occ)
                 cands.append(("chain", xc))
-        if x is None or since_anchor >= 12 or not cands or score(mp.quality(cands[0][1], dt, occ)) > 6:
+        if x is None or since_anchor >= 12 or not cands or score(mp.quality(cands[0][1], dt, occ), cfg.get("score_w", (1.0, 0.3, 1.0))) > 6:
             a = mp.anchor(f)
             if a is not None:
                 xa = mp.refine(a[0], a[1], dt, occ)
@@ -297,7 +322,7 @@ def map_chunk(game_id: str, part: int, file: str, t0: float, t1: float, fps_src:
             x = None
         else:
             qs = [mp.quality(c[1], dt, occ) for c in cands]
-            k = int(np.argmin([score(q) for q in qs]))
+            k = int(np.argmin([score(q, cfg.get("score_w", (1.0, 0.3, 1.0))) for q in qs]))
             x = cands[k][1]
             poses.append(list(map(float, x)))
             quals.append(qs[k])
@@ -462,7 +487,12 @@ def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
         Pn = np.array([nn["tracks"].get(f"{k[0]}:{k[1]}", [0.25] * len(cls_nn)) for k in keys])
         for i in range(len(keys)):
             j = int(np.argmax(Pn[i]))
-            if Pn[i, j] >= 0.6:
+            # a referee call must agree with the height rule unless the model is very sure (Sep 19's netting
+            # made it call many kids referees)
+            need = 0.9 if (cls_nn[j] == "ref" and raw_rules[i] != "r") else 0.6
+            # "not a player" from the model alone never removes a dot: fans are already dropped by their
+            # position, and at Sep 19 it called kids behind the netting "not a player"
+            if Pn[i, j] >= need and cls_nn[j] != "other":
                 rules[i] = code[cls_nn[j]]
         X = np.c_[X, Pn * 3]
     y = np.array([fx.get(k, tags.get(k, rules[i])) for i, k in enumerate(keys)])
@@ -478,7 +508,8 @@ def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
         cls = np.array(m.classes_)
         j = P.argmax(1)
         pred = cls[j]
-        sure = (P[np.arange(len(idx)), j] >= 0.75) & np.isin(pred, ["w", "b", "r", "x"])
+        sure = (P[np.arange(len(idx)), j] >= 0.75) & np.isin(pred, ["w", "b", "r"])
+        sure &= (pred != "r") | (rules[idx] == "r") | (P[np.arange(len(idx)), j] >= 0.9)
         return np.where(sure, pred, rules[idx])
 
     tag_idx = np.array([i for i, k in enumerate(keys) if k in tags and k not in fx])
@@ -516,7 +547,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     import pandas as pd
     from scipy.spatial.transform import Rotation as Rot, Slerp
     cfg = json.loads((pathlib.Path("/root/refs") / game_id / "rink.json").read_text())
-    C, k1, b, dy, g = np.array(cfg["C"]), cfg["k1"], cfg["blue"], cfg["doty"], cfg["goal"]
+    C, k1, b, dy, g = np.array(cfg["C"]), (cfg["k1"], cfg.get("k2", 0.0)), cfg["blue"], cfg["doty"], cfg["goal"]
     offs, t = [], 0.0
     for p in game["parts"]:
         offs.append(t)
@@ -537,8 +568,9 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         p = game["parts"][r["part"]]
         for n, (x, q) in enumerate(zip(r["poses"], r["quals"])):
             mt = offs[r["part"]] + r["t0"] + n / 6.0 - p["start"]
-            qq = [0 if (v is None or np.isnan(v)) else v for v in q]
-            good = (not np.isnan(x[0])) and qq[0] <= 6 and qq[2] <= 6
+            gi = [{"red": 0, "blue": 1, "yel": 2}[k_] for k_ in cfg.get("gate", ["red", "yel"])]
+            vis_ = [q[i_] for i_ in gi if q[i_] is not None and not np.isnan(q[i_])]
+            good = (not np.isnan(x[0])) and len(vis_) > 0 and max(vis_) <= cfg.get("gate_px", 6)
             cam.append((mt, x, good, r["part"]))
         for tid, bl, h, Y in r["feats"]:
             feats.setdefault((r["part"], tid), []).append((bl, h, Y))
@@ -765,7 +797,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             else:
                 fp.append([])
         (out / f"{m}.json").write_text(json.dumps({"frames": fr, "cam_t": ts, "H": Hs, "foot": fp, "good": gd}, separators=(",", ":")))
-    meta = {"game": game_id, "duration": duration, "minutes": nmin, "k1": k1,
+    meta = {"game": game_id, "duration": duration, "minutes": nmin, "k1": k1[0], "k2": k1[1],
             "dims": {"W": W, "blue": b, "doty": dy, "goal": g}, "link_s": link_s, "hold_end_s": hold_end_s, "built": __import__("time").time()}
     (out / "meta.json").write_text(json.dumps(meta))
     src = [s for r in res for s in r["src"]]
