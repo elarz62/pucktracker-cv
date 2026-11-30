@@ -60,8 +60,11 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 @media (prefers-reduced-motion:reduce){.recbtn.on{animation:none}}
 .rec .tool:disabled,.recbtn:disabled{opacity:.5;cursor:default}
 .cliplist{display:flex;flex-wrap:wrap;gap:6px;font-size:13px}
-.cliplist a{font-family:var(--mono);border:1px solid var(--line);border-radius:5px;padding:3px 8px;color:var(--fg);text-decoration:none;background:var(--bg)}
+.cliplist .clip{display:inline-flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:3px 4px 3px 10px;background:var(--bg)}
+.cliplist .clip button{font:500 13px var(--body);border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:5px;padding:2px 8px;cursor:pointer}
+.cliplist .clip button[data-a=del]{color:#c62828}
 .recclock{font-family:var(--mono);font-variant-numeric:tabular-nums;color:#c62828;min-width:70px}
+.rec kbd{font:500 11px var(--mono);border:1px solid currentColor;border-radius:3px;padding:0 4px;margin-left:4px;opacity:.7}
 .status{font-size:13px;color:var(--muted)}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
 </style></head><body>
@@ -126,7 +129,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
     <h2>Record with voice</h2>
     <div class="row">
       <div class="tabs" role="group" aria-label="What to record">
-        <button id="rmBoth" aria-pressed="true">Video + rink</button><button id="rmVid" aria-pressed="false">Video only</button><button id="rmRink" aria-pressed="false">Rink only</button>
+        <button id="rmBoth" aria-pressed="true">Video + rink <kbd>1</kbd></button><button id="rmVid" aria-pressed="false">Video only <kbd>2</kbd></button><button id="rmRink" aria-pressed="false">Rink only <kbd>3</kbd></button>
       </div>
       <label class="status" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="rMic" checked> Voice</label>
       <button class="recbtn" id="recBtn">Record clip</button>
@@ -135,7 +138,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
       <button class="tool" id="recDiscard" disabled>Start over</button>
     </div>
     <div class="cliplist" id="clipList"></div>
-    <p class="status" id="recState">Press Record clip (or R) to start talking over what is on screen, press it again to stop. Move around the game and record more clips. "Save all clips as one video" joins them in order and downloads one file. Each clip can also be saved on its own. Drawings and placed dots are included.</p>
+    <p class="status" id="recState">Press Record clip (or R) to start talking, press it again to stop. Switch between Video + rink, Video only and Rink only any time, even mid-clip (keys 1, 2, 3). "Save all clips as one video" joins them in order and downloads one file. Drawings and placed dots are included. If you delete a clip, saving replays the kept clips to join them, which takes as long as the clips.</p>
   </section>
 
   <section class="notes" id="notes"></section>
@@ -341,60 +344,103 @@ rcan.addEventListener('pointermove',e=>{const p=rinkPt(e);
   if(dragging){dragging.x=p[0];dragging.y=p[1];draw();return} if(!cur)return; if(cur.kind==='pen')cur.pts.push(p); else cur.pts[1]=p; draw()});
 rcan.addEventListener('pointerup',()=>{dragging=null; if(cur){drawings.push(cur);cur=null;draw()}});
 
-/* ---- recording: composite video/rink to a canvas, mix in the mic, record clips ---- */
-const REC={mode:'both', comp:document.createElement('canvas'), mic:null, stream:null, sess:null, sessChunks:[], clip:null, clipChunks:[], clips:[], t0:0, mime:'', ext:'webm', raf:0};
+/* ---- recording: fixed 1920x1080 frame, view can switch any time; mic mixed in; clips joined on save ---- */
+const OW=1920, OH=1080;
+const REC={mode:'both', comp:document.createElement('canvas'), mic:null, stream:null, sess:null, sessChunks:[], dirty:false, clip:null, clipChunks:[], clips:[], t0:0, mime:'', ext:'webm', raf:0, busy:false};
+REC.comp.width=OW; REC.comp.height=OH;
 const recBtn=document.getElementById('recBtn'), recState=document.getElementById('recState');
+const MODES=[['rmBoth','both'],['rmVid','vid'],['rmRink','rink']];
 function pickMime(){for(const m of ['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']) if(window.MediaRecorder&&MediaRecorder.isTypeSupported(m)) return m; return ''}
-function compSize(m){return m==='vid'?[1280,720]:m==='rink'?[1440,640]:[2560,720]}
-function setRecMode(m){ if(REC.sess) return; REC.mode=m; for(const [id,v] of [['rmBoth','both'],['rmVid','vid'],['rmRink','rink']]) document.getElementById(id).setAttribute('aria-pressed',v===m)}
-document.getElementById('rmBoth').onclick=()=>setRecMode('both'); document.getElementById('rmVid').onclick=()=>setRecMode('vid'); document.getElementById('rmRink').onclick=()=>setRecMode('rink');
-function fitInto(cx,src,x,y,w,h){ if(!src.width||!src.height) return; const sc=Math.min(w/src.width,h/src.height), dw=src.width*sc, dh=src.height*sc; cx.drawImage(src,x+(w-dw)/2,y+(h-dh)/2,dw,dh)}
+function setRecMode(m){ REC.mode=m; for(const [id,v] of MODES) document.getElementById(id).setAttribute('aria-pressed',v===m)}
+for(const [id,v] of MODES) document.getElementById(id).onclick=()=>setRecMode(v);
+function fitInto(cx,src,x,y,w,h,sw,sh){ sw=sw||src.width; sh=sh||src.height; if(!sw||!sh) return; const sc=Math.min(w/sw,h/sh), dw=sw*sc, dh=sh*sc; cx.drawImage(src,x+(w-dw)/2,y+(h-dh)/2,dw,dh)}
+function drawVideoInto(cx,x,y,w,h){ cx.fillStyle='#000'; cx.fillRect(x,y,w,h); if(vid.readyState>=2) cx.drawImage(vid,x,y,w,h); cx.drawImage(vcan,x,y,w,h) }
 function compose(){
-  const c=REC.comp, cx=c.getContext('2d'), m=REC.mode;
-  cx.fillStyle='#eef1f4'; cx.fillRect(0,0,c.width,c.height);
-  if(m!=='rink'){ cx.fillStyle='#000'; cx.fillRect(0,0,1280,720); if(vid.readyState>=2) cx.drawImage(vid,0,0,1280,720); cx.drawImage(vcan,0,0,1280,720) }
-  if(m!=='vid'){ const x0=m==='rink'?0:1280; fitInto(cx,rcan,x0+20,20,(m==='rink'?1440:1280)-40,c.height-40) }
-  if(REC.clip){ cx.fillStyle='rgba(0,0,0,.55)'; cx.fillRect(12,12,112,30); cx.fillStyle='#fff'; cx.font='600 18px Inter, sans-serif'; cx.textBaseline='middle'; cx.fillText(fmt(vid.currentTime),22,27) }
+  const cx=REC.comp.getContext('2d'), m=REC.mode;
+  cx.fillStyle='#eef1f4'; cx.fillRect(0,0,OW,OH);
+  if(m==='vid') drawVideoInto(cx,0,0,OW,OH);
+  else if(m==='rink') fitInto(cx,rcan,40,40,OW-80,OH-80);
+  else { drawVideoInto(cx,0,0,OW,OH); // rink as picture-in-picture, bottom right
+    const w=760,h=340,x=OW-w-24,y=OH-h-24; cx.fillStyle='rgba(238,241,244,.92)'; cx.beginPath(); cx.roundRect(x,y,w,h,12); cx.fill(); fitInto(cx,rcan,x+8,y+8,w-16,h-16) }
+  if(REC.clip){ cx.fillStyle='rgba(0,0,0,.55)'; cx.fillRect(16,16,120,34); cx.fillStyle='#fff'; cx.font='600 20px Inter, sans-serif'; cx.textBaseline='middle'; cx.fillText(fmt(vid.currentTime),28,33) }
   REC.raf=requestAnimationFrame(compose);
 }
-async function startSession(){
+async function ensureStream(){
+  if(REC.stream) return true;
   REC.mime=pickMime(); if(!REC.mime){recState.textContent='This browser cannot record video. Try Chrome or Safari.'; return false}
   REC.ext=REC.mime.startsWith('video/mp4')?'mp4':'webm';
-  [REC.comp.width,REC.comp.height]=compSize(REC.mode); cancelAnimationFrame(REC.raf); compose();
+  cancelAnimationFrame(REC.raf); compose();
   const tracks=REC.comp.captureStream(30).getVideoTracks();
   if(document.getElementById('rMic').checked){
     try{REC.mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}); tracks.push(...REC.mic.getAudioTracks())}
-    catch(_){recState.textContent='Microphone was blocked, so this recording has no voice. Allow the mic for this site and start over to add it.'}
+    catch(_){recState.textContent='Microphone was blocked, so these clips have no voice. Allow the mic for this site and start over to add it.'}
   }
-  REC.stream=new MediaStream(tracks); REC.sessChunks=[];
+  REC.stream=new MediaStream(tracks); REC.sessChunks=[]; REC.dirty=false;
   REC.sess=new MediaRecorder(REC.stream,{mimeType:REC.mime,videoBitsPerSecond:8e6});
   REC.sess.ondataavailable=e=>{if(e.data.size) REC.sessChunks.push(e.data)};
   REC.sess.start(1000); return true;
 }
 async function startClip(){
-  if(!REC.sess){ if(!await startSession()) return } else REC.sess.resume();
-  REC.clipChunks=[]; REC.clip=new MediaRecorder(REC.stream,{mimeType:REC.mime,videoBitsPerSecond:8e6});
-  REC.clip.ondataavailable=e=>{if(e.data.size) REC.clipChunks.push(e.data)};
-  const at=vid.currentTime;
-  REC.clip.onstop=()=>{if(!REC.sess) return; const blob=new Blob(REC.clipChunks,{type:REC.mime}); REC.clips.push({blob,at,len:(performance.now()-REC.t0)/1000}); listClips()};
-  REC.clip.start(1000); REC.t0=performance.now();
+  if(REC.busy) return;
+  const fresh=!REC.stream; if(!await ensureStream()) return; if(!fresh) REC.sess.resume();
+  REC.clipChunks=[]; const rec=new MediaRecorder(REC.stream,{mimeType:REC.mime,videoBitsPerSecond:8e6}); REC.clip=rec;
+  rec.ondataavailable=e=>{if(e.data.size) REC.clipChunks.push(e.data)};
+  const at=vid.currentTime, t0=performance.now(), chunks=REC.clipChunks;
+  rec.onstop=()=>{ if(!REC.stream) return; REC.clips.push({blob:new Blob(chunks,{type:REC.mime}),at,len:(performance.now()-t0)/1000,id:Date.now()}); listClips()};
+  rec.start(1000); REC.t0=t0;
   recBtn.classList.add('on'); recBtn.textContent='Stop clip'; lockRec(true); tickRec();
 }
-function stopClip(){ if(!REC.clip) return; REC.sess.pause(); REC.clip.stop(); REC.clip=null; recBtn.classList.remove('on'); recBtn.textContent='Record clip'; document.getElementById('recClock').textContent='' }
+function stopClip(){ if(!REC.clip) return; REC.sess.state==='recording'&&REC.sess.pause(); REC.clip.stop(); REC.clip=null; recBtn.classList.remove('on'); recBtn.textContent='Record clip'; document.getElementById('recClock').textContent='' }
 function tickRec(){ if(!REC.clip) return; document.getElementById('recClock').textContent='REC '+fmt((performance.now()-REC.t0)/1000); setTimeout(tickRec,250)}
-function lockRec(on){ for(const id of ['rmBoth','rmVid','rmRink']) document.getElementById(id).disabled=on; document.getElementById('rMic').disabled=on;
-  document.getElementById('recSave').disabled=!on; document.getElementById('recDiscard').disabled=!on }
+function lockRec(on){ document.getElementById('rMic').disabled=on; document.getElementById('recSave').disabled=!on||REC.busy; document.getElementById('recDiscard').disabled=!on||REC.busy }
 function stamp(){const d=new Date(),z=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`}
 function download(blob,name){const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
 function listClips(){ const L=document.getElementById('clipList'); L.innerHTML='';
-  REC.clips.forEach((c,i)=>{const a=document.createElement('a'); a.href='#'; a.textContent=`Clip ${i+1} · game ${fmt(c.at)} · ${fmt(c.len)} · save`; a.onclick=e=>{e.preventDefault(); download(c.blob,`rinkview_${GAME}_clip${i+1}_${stamp()}.${REC.ext}`)}; L.appendChild(a)});
-  if(REC.clips.length) recState.textContent=`${REC.clips.length} clip${REC.clips.length>1?'s':''} so far, ${fmt(REC.clips.reduce((a,c)=>a+c.len,0))} total. Keep going, or save them as one video.`}
-function endSession(){ cancelAnimationFrame(REC.raf); if(REC.mic) REC.mic.getTracks().forEach(t=>t.stop()); REC.mic=null; REC.sess=null; REC.clips=[]; listClips(); lockRec(false) }
+  REC.clips.forEach((c,i)=>{const w=document.createElement('span'); w.className='clip';
+    w.innerHTML=`<b>Clip ${i+1}</b> game ${fmt(c.at)}, ${fmt(c.len)} long <button data-a="save">Save</button><button data-a="del">Delete</button>`;
+    w.querySelector('[data-a=save]').onclick=()=>download(c.blob,`rinkview_${GAME}_clip${i+1}_${stamp()}.${REC.ext}`);
+    w.querySelector('[data-a=del]').onclick=()=>{ if(REC.busy) return; REC.clips=REC.clips.filter(q=>q!==c); REC.dirty=true; listClips() };
+    L.appendChild(w)});
+  const n=REC.clips.length, tot=REC.clips.reduce((a,c)=>a+c.len,0);
+  recState.textContent=n?`${n} clip${n>1?'s':''}, ${fmt(tot)} total. Keep going, or save them as one video.`:'No clips yet. Press Record clip (or R) to start.';
+  if(!n&&!REC.clip&&REC.stream){ endSession() }
+}
+function endSession(){ if(REC.sess){REC.sess.onstop=null; REC.sess.state!=='inactive'&&REC.sess.stop()} if(REC.mic) REC.mic.getTracks().forEach(t=>t.stop());
+  cancelAnimationFrame(REC.raf); REC.mic=null; REC.sess=null; REC.stream=null; REC.clips=[]; REC.sessChunks=[]; document.getElementById('clipList').innerHTML=''; lockRec(false) }
+/* After a delete the running recording can't drop a clip, so join the kept clips by playing them back into a fresh recording (takes as long as the clips). */
+async function rejoin(clips){
+  const c=document.createElement('canvas'); c.width=OW; c.height=OH; const cx=c.getContext('2d');
+  const v=document.createElement('video'); v.playsInline=true;
+  const ac=new (window.AudioContext||window.webkitAudioContext)(), dest=ac.createMediaStreamDestination(); ac.createMediaElementSource(v).connect(dest);
+  const st=new MediaStream([...c.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]);
+  const out=[], r=new MediaRecorder(st,{mimeType:REC.mime,videoBitsPerSecond:8e6}); r.ondataavailable=e=>{if(e.data.size) out.push(e.data)};
+  let raf=0; const paint=()=>{ if(v.readyState>=2) cx.drawImage(v,0,0,OW,OH); raf=requestAnimationFrame(paint)};
+  const total=clips.reduce((a,q)=>a+q.len,0); let done=0;
+  for(let i=0;i<clips.length;i++){
+    v.src=URL.createObjectURL(clips[i].blob);
+    await new Promise((ok,bad)=>{v.onloadeddata=ok; v.onerror=bad});
+    if(i===0){ r.start(1000); paint() } else r.resume();
+    await ac.resume(); await v.play();
+    const tick=setInterval(()=>{recState.textContent=`Joining clips: ${Math.min(99,Math.round(100*(done+v.currentTime)/total))}% (plays in real time; keep this tab open)`},500);
+    await new Promise(ok=>{v.onended=ok});
+    clearInterval(tick); done+=clips[i].len; r.pause(); URL.revokeObjectURL(v.src);
+  }
+  cancelAnimationFrame(raf);
+  const blob=await new Promise(ok=>{r.onstop=()=>ok(new Blob(out,{type:REC.mime})); r.stop()});
+  ac.close(); return blob;
+}
 recBtn.onclick=()=>{ REC.clip?stopClip():startClip() };
-document.getElementById('recSave').onclick=()=>{ if(!REC.sess) return; stopClip(); const s=REC.sess;
-  s.onstop=()=>{download(new Blob(REC.sessChunks,{type:REC.mime}),`rinkview_${GAME}_${stamp()}.${REC.ext}`); recState.textContent='Saved. It is in your Downloads folder.'; };
-  setTimeout(()=>{s.state!=='inactive'&&s.stop(); endSession()},300) };
-document.getElementById('recDiscard').onclick=()=>{ if(REC.clips.length&&!confirm('Throw away the clips recorded so far?')) return; stopClip(); if(REC.sess){REC.sess.onstop=null; REC.sess.state!=='inactive'&&REC.sess.stop()} endSession(); recState.textContent='Cleared. Press Record clip to start again.' };
-document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return; if(e.code==='KeyR'&&!e.metaKey&&!e.ctrlKey){e.preventDefault(); recBtn.click()}});
-window.addEventListener('beforeunload',e=>{if(REC.sess){e.preventDefault(); e.returnValue=''}});
+document.getElementById('recSave').onclick=async()=>{ if(!REC.stream||REC.busy) return; stopClip();
+  await new Promise(ok=>setTimeout(ok,400));
+  const name=`rinkview_${GAME}_${stamp()}.${REC.ext}`;
+  if(!REC.dirty){ const s=REC.sess; s.onstop=null; await new Promise(ok=>{s.onstop=ok; s.stop()}); download(new Blob(REC.sessChunks,{type:REC.mime}),name); endSession(); recState.textContent='Saved. It is in your Downloads folder.'; return }
+  REC.busy=true; lockRec(true); recBtn.disabled=true;
+  try{ download(await rejoin(REC.clips),name); endSession(); recState.textContent='Saved. It is in your Downloads folder.' }
+  catch(_){ recState.textContent='Joining failed. Your clips are still here: save them one at a time, or try again.' }
+  finally{ REC.busy=false; recBtn.disabled=false; lockRec(!!REC.stream) } };
+document.getElementById('recDiscard').onclick=()=>{ if(REC.busy) return; stopClip(); endSession(); recState.textContent='Cleared. Press Record clip to start again.' };
+document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'||e.metaKey||e.ctrlKey||e.altKey)return;
+  if(e.code==='KeyR'){e.preventDefault(); recBtn.click()}
+  if(e.code==='Digit1') setRecMode('both'); if(e.code==='Digit2') setRecMode('vid'); if(e.code==='Digit3') setRecMode('rink')});
+window.addEventListener('beforeunload',e=>{if(REC.clips.length){e.preventDefault(); e.returnValue=''}});
 </script></body></html>
