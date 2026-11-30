@@ -548,6 +548,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     from scipy.spatial.transform import Rotation as Rot, Slerp
     cfg = json.loads((pathlib.Path("/root/refs") / game_id / "rink.json").read_text())
     C, k1, b, dy, g = np.array(cfg["C"]), (cfg["k1"], cfg.get("k2", 0.0)), cfg["blue"], cfg["doty"], cfg["goal"]
+    lags = game.get("box_lags") or [0.0] * len(game["parts"])   # source video -> master.mp4 delay per file
     offs, t = [], 0.0
     for p in game["parts"]:
         offs.append(t)
@@ -567,7 +568,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     for r in res:
         p = game["parts"][r["part"]]
         for n, (x, q) in enumerate(zip(r["poses"], r["quals"])):
-            mt = offs[r["part"]] + r["t0"] + n / 6.0 - p["start"]
+            mt = offs[r["part"]] + r["t0"] + n / 6.0 - p["start"] + lags[r["part"]]
             gi = [{"red": 0, "blue": 1, "yel": 2}[k_] for k_ in cfg.get("gate", ["red", "yel"])]
             vis_ = [q[i_] for i_ in gi if q[i_] is not None and not np.isnan(q[i_])]
             good = (not np.isnan(x[0])) and len(vis_) > 0 and max(vis_) <= cfg.get("gate_px", 6)
@@ -618,7 +619,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         tr = tr[tr.frame % step == 0]
         tr["t"] = tr.frame / fps[i]
         tr = tr[(tr.t >= p["start"]) & (tr.t < p["end"])].copy()
-        tr["mt"] = offs[i] + tr.t - p["start"]
+        tr["mt"] = offs[i] + tr.t - p["start"] + lags[i]
         sel = (cam_t >= offs[i] - 1) & (cam_t <= offs[i] + p["end"] - p["start"] + 1) & np.array([c[3] == i for c in cam]) & cam_good
         ct, cx = cam_t[sel], cam_x[sel]
         if len(ct) < 2:
@@ -640,6 +641,9 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             XY[j] = w[:2] / w[2]
         tr["X"], tr["Y"] = XY[:, 0], XY[:, 1]
         tr = tr[(tr.X.abs() < g + 13) & (tr.Y.abs() < W + 2)]
+        # feet hidden: boxes cut off by the bottom of the frame, or standing where a low camera can't see the
+        # ice (near the near boards). At Sep 19 these were fans along the glass in front of the camera.
+        tr = tr[(tr.y2 < 1072) & (tr.Y >= cfg.get("ice_y_min", -W - 2))]
         for tid, gq in tr.sort_values("mt").groupby("track_id"):
             if len(gq) < 2:
                 continue
@@ -647,7 +651,8 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             Y = gq.Y.rolling(5, center=True, min_periods=1).median().rolling(5, center=True, min_periods=1).mean().values
             if team.get((i, tid)) == "x":  # marked "not a player" on the page
                 continue
-            segs.append({"team": team.get((i, tid), "w"), "t": gq.mt.values, "X": X, "Y": Y, "key": f"{i}:{tid}"})
+            segs.append({"team": team.get((i, tid), "w"), "t": gq.mt.values, "X": X, "Y": Y, "key": f"{i}:{tid}",
+                         "B": gq[["x1", "y1", "x2", "y2"]].values.round().astype(int)})
     # link short dropouts: a dot that disappears continues if a same-color detection shows up near where it was heading
     segs.sort(key=lambda s: s["t"][0])
     ends = []
@@ -706,8 +711,8 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             continue
         sx, sy = to_std(s["X"], s["Y"])
         d = dot[k]
-        for t_, x_, y_ in zip(s["t"], sx, sy):
-            put(t_, [d, round(float(x_), 1), round(float(y_), 1), s["team"], 0])
+        for t_, x_, y_, bx_ in zip(s["t"], sx, sy, s["B"]):   # measured rows also carry the tracker box (1080p px)
+            put(t_, [d, round(float(x_), 1), round(float(y_), 1), s["team"], 0, *map(int, bx_)])
         if k in nxt:  # bridge the gap
             j = nxt[k]
             nx, ny = to_std(segs[j]["X"][:1], segs[j]["Y"][:1])
