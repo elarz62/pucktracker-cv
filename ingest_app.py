@@ -90,7 +90,13 @@ def process(game_id: str, pad: float = 15.0) -> dict:
         list(fn("pucktracker-teammodel", "crops").starmap([(game_id, i) for i in range(len(game["parts"]))]))
         jersey = "blue" if str(game.get("team_color", "white")).startswith("b") else "white"
         r = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)
-        mark("teams", "done", "Color rules only: no model for blue jerseys yet." if r.get("skipped") else None)
+        note = None
+        if r.get("skipped"):   # no model for this jersey yet: use the other one as a jersey-color model
+            other = "white" if jersey == "blue" else "blue"
+            r = fn("pucktracker-teammodel", "predict").remote(game_id, other)
+            note = (f"No {jersey}-jersey model yet, so the {other}-jersey model sorted players by jersey color. "
+                    f"Sorting players on this game trains a {jersey} model.") if not r.get("skipped") else "Color rules only: no team model yet."
+        mark("teams", "done", note)
 
         if game.get("refs"):
             mark("rink", "running")

@@ -497,7 +497,10 @@ def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
     pp = DATA / "games" / game_id / "rink" / "team_pred.json"
     nn = json.loads(pp.read_text()) if pp.exists() else None
     if nn:
-        code = {"ours": ours, "them": "b" if ours == "w" else "w", "ref": "r", "other": "x"}
+        # the model's "ours" is the jersey color it was trained on, which a game in the other jersey can
+        # still use as a color call (a white model on a blue game: its "ours" means the white team)
+        mo = "b" if str(nn.get("jersey", "white")).startswith("b") else "w"
+        code = {"ours": mo, "them": "b" if mo == "w" else "w", "ref": "r", "other": "x"}
         cls_nn = nn["classes"]
         Pn = np.array([nn["tracks"].get(f"{k[0]}:{k[1]}", [0.25] * len(cls_nn)) for k in keys])
         for i in range(len(keys)):
