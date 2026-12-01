@@ -19,7 +19,7 @@ DATA = pathlib.Path("/data")
 image = modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg")
 
 STEPS = [
-    ("track", "Finding players in each video (the longest step, about an hour)"),
+    ("track", "Finding players in each video (the longest step, 1 to 2 hours for a full game)"),
     ("master", "Building the game video"),
     ("boxes", "Placing player boxes on the video"),
     ("teams", "Sorting players into teams with the current model"),

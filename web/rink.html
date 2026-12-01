@@ -261,7 +261,7 @@ async function showProc(id){ clearTimeout(procTimer); const el=document.getEleme
   const steps=(st.steps||[]).map(s=>`<li data-s="${s.state}">${s.label}${s.state==='done'?' ✓':s.state==='running'?' …':s.state==='skipped'?' (skipped)':s.state==='failed'?' (failed)':''}${s.note?` <span class="n">${s.note}</span>`:''}</li>`).join('');
   const mins=st.started?Math.round((Date.now()/1000-st.started)/60):0;
   el.hidden=false; el.innerHTML=st.state==='failed'?`<h3>Processing stopped</h3><ol>${steps}</ol><p class="status">Something went wrong: ${String(st.error||'').replace(/</g,'&lt;').slice(0,300)}. Ask Claude to look at it; your videos are saved.</p>`
-    :`<h3>Processing this game</h3><ol>${steps}</ol><p class="status">${st.state==='queued'?'Starting…':`Running for ${mins} min.`} Usually done in 1 to 2 hours. You can close this page; the game will be ready here when it finishes.</p>`;
+    :`<h3>Processing this game</h3><ol>${steps}</ol><p class="status">${st.state==='queued'?'Starting…':`Running for ${mins} min.`} Usually done in 2 to 3 hours for a full game. You can close this page; the game will be ready here when it finishes.</p>`;
   if(st.state!=='failed') procTimer=setTimeout(async()=>{const s2=await showProc(id); if(s2&&s2.state==='done'&&GAME===id){await loadTabs(); loadGame(id)}},30000);
   return st }
 const STD={W:42.5,blue:25,doty:22,goal:89};
