@@ -142,7 +142,7 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
         <button class="tool" id="tB" aria-pressed="false">+ Blue dot</button>
         <button class="tool" id="tP" aria-pressed="false">+ Puck</button>
         <button class="tool" id="tClear">Clear drawings</button>
-        <a class="tool" href="/sort" style="text-decoration:none">Sort players</a>
+        <a class="tool" id="sortLink" href="/sort" style="text-decoration:none">Sort players</a>
         <button class="tool" id="tRelearn" title="Retrain the team-color model with every fix so far">Relearn colors</button>
         <span class="status" id="learnState"></span>
         <span class="status">Drawing pauses the video. Drag a placed dot to move it, right-click to remove it. Click a tracked dot to fix its team.</span>
@@ -232,6 +232,7 @@ async function loadGame(id){
   GAME=id; MIN={}; drawings=[]; placed=[]; DOTFIX={};
   fetch(`/api/games/${id}/rink/dotfix`).then(r=>r.ok?r.json():{}).then(d=>{DOTFIX=d||{}; draw()});
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
+  document.getElementById('sortLink').href=`/sort?game=${encodeURIComponent(id)}`; history.replaceState(null,'',`/rink?game=${encodeURIComponent(id)}`);
   document.getElementById('gameName').textContent=GAMES[id]?.title||id; document.getElementById('learnState').textContent='';
   const st=GAMES[id]&&GAMES[id].status? await showProc(id) : (document.getElementById('proc').hidden=true, null);
   if(st&&st.state!=='done'){META=null; document.getElementById('count').textContent='Processing'; vid.removeAttribute('src'); vid.load(); draw(); return}

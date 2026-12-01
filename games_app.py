@@ -593,7 +593,7 @@ def web():
         return SORT_LABELS[game_id]
 
     def jersey_of(game_id: str) -> str:
-        g = json.loads((game_dir(game_id) / "game.json").read_text())
+        g = load_game(game_id)
         return "blue" if str(g.get("team_color", "white")).startswith("b") else "white"
 
     @api.get("/rink/sort")

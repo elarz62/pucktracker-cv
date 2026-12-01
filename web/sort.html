@@ -50,9 +50,10 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-b
   <header>
     <div>
       <h1>Sort players</h1>
+      <label class="status" style="display:flex;gap:8px;align-items:center;margin:4px 0">Game <select id="gamePick" style="font:500 15px var(--body);padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--fg)"></select></label>
       <p class="sub" id="sub">Each card is one player from the game, three moments of their track. Tap who they are.</p>
     </div>
-    <a class="btn" href="/rink">Back to rink view</a>
+    <a class="btn" id="back" href="/rink">Back to rink view</a>
   </header>
 
   <section class="help">
@@ -76,7 +77,9 @@ kbd{font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-b
   </div>
 </div>
 <script>
-const GAME=new URLSearchParams(location.search).get('game')||'2026-09-26';
+let GAME=new URLSearchParams(location.search).get('game');
+fetch('/api/games').then(r=>r.json()).then(gs=>{const sel=document.getElementById('gamePick');
+  for(const g of gs) sel.add(new Option(g.title||g.id,g.id)); sel.value=GAME; sel.onchange=()=>{location.href=`/sort?game=${encodeURIComponent(sel.value)}`}});
 const PER=24, LABELS=[['ours','Ours'],['them','Them'],['ref','Ref'],['other','Not player'],['skip','Mixed']];
 let POOL=[], LAB={}, page=0, focus=0, JERSEY='white';
 const $=id=>document.getElementById(id);
@@ -131,5 +134,6 @@ $('retrain').onclick=async()=>{
   try{const r=await fetch(`/api/games/${GAME}/sort/retrain`,{method:'POST'}); if(!r.ok) throw 0}
   catch(_){b.disabled=false; $('rstate').textContent='Could not start the retrain. Try again.'}
 };
-load();
+if(!GAME){ fetch('/api/games').then(r=>r.json()).then(gs=>{const ready=gs.filter(g=>g.ready); location.replace(`/sort?game=${encodeURIComponent((ready[ready.length-1]||gs[0]).id)}`)}) }
+else { document.getElementById('back').href=`/rink?game=${encodeURIComponent(GAME)}`; load(); }
 </script></body></html>
