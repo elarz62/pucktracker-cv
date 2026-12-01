@@ -381,7 +381,7 @@ function draw(){
     const H=cam.H, sx=V.w/1920, sy=V.h/1080, sm=rinkShapes(META.dims);
     const seg=(x1,y1,x2,y2,c)=>{vc.beginPath(); let on=false; for(let k=0;k<=40;k++){const u=k/40,p=applyH(H,x1+(x2-x1)*u,y1+(y2-y1)*u); if(!p||Math.abs(p[0])>5000||Math.abs(p[1])>5000){on=false;continue} const q=[p[0]*sx,p[1]*sy]; on?vc.lineTo(...q):vc.moveTo(...q); on=true} vc.strokeStyle=c; vc.lineWidth=2*V.k; vc.stroke()};
     seg(0,-sm.W,0,sm.W,'rgba(255,60,60,.9)'); seg(sm.b,-sm.W,sm.b,sm.W,'rgba(60,120,255,.95)'); seg(-sm.b,-sm.W,-sm.b,sm.W,'rgba(60,120,255,.95)');
-    seg(sm.g,-sm.W+6,sm.g,sm.W-6,'rgba(255,60,60,.9)'); seg(-sm.g,-sm.W+6,-sm.g,sm.W-6,'rgba(255,60,60,.9)'); seg(-40,sm.W,40,sm.W,'rgba(255,220,0,.95)');
+    seg(sm.g,-sm.W+6,sm.g,sm.W-6,'rgba(255,60,60,.9)'); seg(-sm.g,-sm.W+6,-sm.g,sm.W-6,'rgba(255,60,60,.9)'); seg(-40,sm.W,40,sm.W,'rgba(255,220,0,.95)'); {const ny=META.dot_y_min!=null?Math.max(META.dot_y_min,-sm.W):-sm.W; seg(-(sm.L-sm.R),ny,sm.L-sm.R,ny,'rgba(255,220,0,.95)')}   // near boards: boxes past this line are dropped
     vc.beginPath(); let on=false; for(let k=0;k<=72;k++){const a=k/72*2*Math.PI,p=applyH(H,15*Math.cos(a),15*Math.sin(a)); if(!p){on=false;continue} const q=[p[0]*sx,p[1]*sy]; on?vc.lineTo(...q):vc.moveTo(...q); on=true} vc.strokeStyle='rgba(60,120,255,.95)'; vc.stroke();
   }
 }

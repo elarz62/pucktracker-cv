@@ -844,7 +844,8 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
                 fp.append([])
         (out / f"{m}.json").write_text(json.dumps({"frames": fr, "cam_t": ts, "H": Hs, "foot": fp, "good": gd}, separators=(",", ":")))
     meta = {"game": game_id, "duration": duration, "minutes": nmin, "k1": k1[0], "k2": k1[1],
-            "dims": {"W": W, "blue": b, "doty": dy, "goal": g}, "link_s": link_s, "hold_end_s": hold_end_s, "built": __import__("time").time()}
+            "dims": {"W": W, "blue": b, "doty": dy, "goal": g},
+            "near_y": cfg.get("near_boards_y"), "dot_y_min": cfg.get("dot_y_min", -W - 1.5), "link_s": link_s, "hold_end_s": hold_end_s, "built": __import__("time").time()}
     (out / "meta.json").write_text(json.dumps(meta))
     src = [s for r in res for s in r["src"]]
     return {"camera_samples": len(cam), "good_pct": round(100 * float(cam_good.mean()), 1),
