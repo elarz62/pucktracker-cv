@@ -16,7 +16,7 @@ import modal
 app = modal.App("pucktracker-ingest")
 vol = modal.Volume.from_name("pucktracker-videos")
 DATA = pathlib.Path("/data")
-image = modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg")
+image = modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg").add_local_file("overlay/refs/rinks.json", "/root/rinks.json")
 
 STEPS = [
     ("track", "Finding players in each video (the longest step, 1 to 2 hours for a full game)"),
@@ -122,3 +122,56 @@ def process(game_id: str, pad: float = 15.0) -> dict:
         status["error"] = str(e)[-600:]
         save()
         raise
+
+
+@app.function(image=image, volumes={str(DATA): vol}, timeout=4 * 3600)
+def finish_rink(game_id: str) -> dict:
+    """After a new rink's camera is set up (overlay/refs/rinks.json + refs folder, rink app redeployed):
+    attach it to a game that was processed without it, then redo team calls, the rink view and the sort pool."""
+    import re
+    d = DATA / "games" / game_id
+    vol.reload()
+    game = json.loads((d / "game.json").read_text())
+    status = json.loads((d / "status.json").read_text())
+    rinks = json.loads(pathlib.Path("/root/rinks.json").read_text())
+    m = re.match(r"^(.*?)_\d{4}-\d{2}-\d{2}T\d{6}", game["parts"][0]["file"])
+    key = m.group(1) if m else game.get("rink_key")
+    if key not in rinks:
+        raise ValueError(f"rink {key} is not set up")
+    game.update(rink_key=key, rink=rinks[key]["name"], refs=rinks[key]["refs"])
+    (d / "game.json").write_text(json.dumps(game, indent=2))
+    status["state"] = "running"
+    status["notes"] = []
+
+    def mark(k, st, note=None):
+        for s_ in status["steps"]:
+            if s_["key"] == k:
+                s_["state"] = st
+                s_.pop("note", None)
+                if note:
+                    s_["note"] = note
+        status["t"] = time.time()
+        (d / "status.json").write_text(json.dumps(status))
+        vol.commit()
+
+    jersey = "blue" if str(game.get("team_color", "white")).startswith("b") else "white"
+    mark("teams", "running")
+    r = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)
+    note = None
+    if r.get("skipped"):
+        other = "white" if jersey == "blue" else "blue"
+        r = fn("pucktracker-teammodel", "predict").remote(game_id, other)
+        note = (f"No {jersey}-jersey model yet, so the {other}-jersey model sorted players by jersey color. "
+                f"Sorting players on this game trains a {jersey} model.") if not r.get("skipped") else "Color rules only: no team model yet."
+    mark("teams", "done", note)
+    mark("rink", "running")
+    stats = fn("pucktracker-rink", "build").remote(game_id)
+    mark("rink", "done")
+    mark("sort", "running")
+    fn("pucktracker-teammodel", "make_sort_pool").remote(game_id)
+    mark("sort", "done")
+    status["state"] = "done"
+    status["finished"] = time.time()
+    (d / "status.json").write_text(json.dumps(status))
+    vol.commit()
+    return {"teams": r, "rink": stats}
