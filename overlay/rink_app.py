@@ -573,6 +573,10 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         t += p["end"] - p["start"]
     duration = t
 
+    # where the painted goal line really maps (raw ft). Calibration can squeeze the end zones
+    # (Sarah Duval: net base and goalie measure ~82 when the fit says 89), so dots stretch from here.
+    g = cfg.get("goal_map", g)
+
     def to_std(X, Y):
         ax, s = np.abs(X), np.sign(X)
         xs = np.where(ax <= b, ax * 25 / b, np.where(ax <= g, 25 + (ax - b) * 64 / (g - b), 89 + (ax - g) * 64 / (g - b)))
@@ -678,7 +682,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             w = np.linalg.solve(H, np.r_[foot[j], 1])
             XY[j] = w[:2] / w[2]
         tr["X"], tr["Y"] = XY[:, 0], XY[:, 1]
-        tr = tr[(tr.X.abs() < g + 13) & (tr.Y.abs() < W + 2)]
+        tr = tr[(tr.X.abs() < max(g, cfg["goal"]) + 13) & (tr.Y.abs() < W + 2)]
         # feet hidden: boxes cut off by the bottom of the frame, or standing where a low camera can't see the
         # ice (near the near boards). At Sep 19 these were fans along the glass in front of the camera.
         # Feet cut off by the frame bottom (fans at the glass) or behind the near boards are not players.
