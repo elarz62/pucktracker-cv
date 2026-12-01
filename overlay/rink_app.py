@@ -681,7 +681,10 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         tr = tr[(tr.X.abs() < g + 13) & (tr.Y.abs() < W + 2)]
         # feet hidden: boxes cut off by the bottom of the frame, or standing where a low camera can't see the
         # ice (near the near boards). At Sep 19 these were fans along the glass in front of the camera.
-        tr = tr[(tr.y2 < 1072) & (tr.Y >= cfg.get("ice_y_min", -W - 2))]
+        # Feet cut off by the frame bottom (fans at the glass) or behind the near boards are not players.
+        # Not ice_y_min: that one hides near-board line samples from the camera fit, and used here it dropped
+        # every kid within 12 ft of the near boards (Eric, Nov 29).
+        tr = tr[(tr.y2 < 1072) & (tr.Y >= cfg.get("dot_y_min", -W - 1.5))]
         for tid, gq in tr.sort_values("mt").groupby("track_id"):
             if len(gq) < 2:
                 continue

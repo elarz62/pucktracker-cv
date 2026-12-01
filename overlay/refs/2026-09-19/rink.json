@@ -328,5 +328,6 @@
  "goal_lines": true,
  "far_x": 70,
  "blue_local": true,
- "gate_px": 3
+ "gate_px": 3,
+ "dot_y_min": -30
 }
