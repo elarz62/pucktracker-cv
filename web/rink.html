@@ -228,7 +228,7 @@ function fmt(t){t=Math.max(0,t||0);const m=Math.floor(t/60),s=Math.floor(t%60);r
 document.getElementById('notes').innerHTML=`<h3>How to read it</h3>
 <ul>
 <li><b>Solid dots</b> are seen by the tracker in this frame. <b>Faded dots</b> are held: either bridging a short dropout until the same player is picked up again nearby (up to 1.5 s), or parked at the last spot for 1 s after the player is lost.</li>
-<li><b>Fake dots removed:</b> flickers shorter than 0.6 s are dropped, and no more than 6 dots per team are shown. Two dots are merged only when they sit on top of each other for a full second or more, so players crossing stay separate.</li>
+<li><b>Fake dots removed:</b> flickers shorter than 0.6 s are dropped, and no more than 8 dots per team are shown, and a second box the tracker puts on part of the same kid is dropped. Two dots are merged only when they sit on top of each other for a full second or more, so players crossing stay separate.</li>
 <li><b>Boxes on video</b> show what the tracker sees, in the dot's color, with the dot's number. Hover a box or a dot to light up its partner. Click a box to fix its team or mark a fan as "Not a player".</li>
 <li><b>Wrong color?</b> Pause and click the dot, then pick the right team, or "Not a player" for a coach or fan. The fix applies to that dot for the whole game and is saved.</li>
 <li><b>Teaching:</b> use + White dot, + Blue dot and + Puck to place your own markers, drag them around, and turn off "Tracked dots" for a clean board.</li>

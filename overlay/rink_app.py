@@ -560,7 +560,7 @@ def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
     return {**info, "changed": changed}
 
 
-def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_life=0.6, merge_ft=3.0, dup_ft=2.0, dup_share=0.9, dup_min_s=1.0, cap={'w': 6, 'b': 6, 'r': 3}):
+def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_life=0.6, merge_ft=3.0, dup_ft=2.0, dup_share=0.9, dup_min_s=1.0, cap={'w': 8, 'b': 8, 'r': 3}):
     import numpy as np
     import pandas as pd
     from scipy.spatial.transform import Rotation as Rot, Slerp
@@ -795,7 +795,8 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     for a_, c_ in dup_pairs:
         lo_, hi_ = (a_, c_) if life[a_] < life[c_] else (c_, a_)
         drop.setdefault(lo_, set()).add(hi_)
-    n_dup_rows = 0
+    n_dup_rows = n_frag_rows = 0
+    capped = []
     for q, rows in frames.items():
         here = {r[0]: r for r in rows}
         kept = []
@@ -805,9 +806,30 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
                 n_dup_rows += 1
                 continue
             kept.append(r)
+        # split detections: the tracker sometimes puts a second box on part of a kid (upper or lower body).
+        # Drop a same-team box that sits almost entirely inside another one, so the fragment doesn't use a
+        # team slot. Two real kids crossing rarely nest like that: the far kid's feet sit higher on screen.
+        solid = [r for r in kept if r[4] == 0 and len(r) > 8]
+        frag = set()
+        for a_ in solid:
+            aa = (a_[7] - a_[5]) * (a_[8] - a_[6])
+            for c_ in solid:
+                if c_ is a_ or c_[3] != a_[3] or id(c_) in frag:
+                    continue
+                ca = (c_[7] - c_[5]) * (c_[8] - c_[6])
+                if ca < aa or (ca == aa and c_[0] < a_[0]):
+                    continue
+                iw = min(a_[7], c_[7]) - max(a_[5], c_[5])
+                ih = min(a_[8], c_[8]) - max(a_[6], c_[6])
+                if iw > 0 and ih > 0 and iw * ih >= 0.75 * aa and iw >= 0.7 * (a_[7] - a_[5]):
+                    frag.add(id(a_))
+                    break
+        n_frag_rows += len(frag)
+        kept = [r for r in kept if id(r) not in frag]
         count, out_ = {}, []
         for r in kept:
             if count.get(r[3], 0) >= cap.get(r[3], 6):
+                capped.append([round(q / 12, 2), r[0], r[3], r[8] - r[6] if len(r) > 8 else 0, round(life[r[0]], 1), *r[5:9]])
                 continue
             count[r[3]] = count.get(r[3], 0) + 1
             out_.append(r)
@@ -818,6 +840,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         if dot[k] in keep_dot:
             dots_tracks.setdefault(str(dot[k]), []).append(s_["key"])
     (out / "dots.json").write_text(json.dumps(dots_tracks))
+    (out / "capped.json").write_text(json.dumps(capped))
     (out / "dot_fix.json").unlink(missing_ok=True)  # page fixes are now baked in through team_fix.json
     # write per-minute files
     bx = np.r_[np.c_[np.linspace(0, 1919, 16), np.full(16, 1079)], np.c_[np.full(6, 1919), np.linspace(1079, 0, 6)],
@@ -854,7 +877,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     src = [s for r in res for s in r["src"]]
     return {"camera_samples": len(cam), "good_pct": round(100 * float(cam_good.mean()), 1),
             "anchor_pct": round(100 * src.count("anchor") / max(len(src), 1), 1), "segments": len(segs),
-            "links": len(nxt), "dots": did, "learn": learn, "dup_pairs": len(dup_pairs), "dup_rows_dropped": n_dup_rows, "teams": {t: list(team.values()).count(t) for t in "wbr"},
+            "links": len(nxt), "dots": did, "learn": learn, "dup_pairs": len(dup_pairs), "dup_rows_dropped": n_dup_rows, "fragment_rows_dropped": n_frag_rows, "teams": {t: list(team.values()).count(t) for t in "wbr"},
             "bad_minutes": [int(m) for m in range(nmin) if ((cam_t >= m * 60) & (cam_t < (m + 1) * 60)).any()
                             and cam_good[(cam_t >= m * 60) & (cam_t < (m + 1) * 60)].mean() < 0.8]}
 
