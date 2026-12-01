@@ -89,14 +89,11 @@ def process(game_id: str, pad: float = 15.0) -> dict:
         mark("teams", "running")
         list(fn("pucktracker-teammodel", "crops").starmap([(game_id, i) for i in range(len(game["parts"]))]))
         jersey = "blue" if str(game.get("team_color", "white")).startswith("b") else "white"
+        fn("pucktracker-teammodel", "torso").remote(game_id)
         r = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)
-        note = None
-        if r.get("skipped"):   # no model for this jersey yet: use the other one as a jersey-color model
-            other = "white" if jersey == "blue" else "blue"
-            r = fn("pucktracker-teammodel", "predict").remote(game_id, other)
-            note = (f"No {jersey}-jersey model yet, so the {other}-jersey model sorted players by jersey color. "
-                    f"Sorting players on this game trains a {jersey} model.") if not r.get("skipped") else "Color rules only: no team model yet."
-        mark("teams", "done", note)
+        # A model trained on the other jersey is no help: on Nov 29 the white model called nearly everyone "ours".
+        mark("teams", "done", f"Jersey color rules only: no {jersey}-jersey model yet. Sorting players on this game trains one."
+             if r.get("skipped") else None)
 
         if game.get("refs"):
             mark("rink", "running")
@@ -156,14 +153,12 @@ def finish_rink(game_id: str) -> dict:
 
     jersey = "blue" if str(game.get("team_color", "white")).startswith("b") else "white"
     mark("teams", "running")
+    fn("pucktracker-teammodel", "torso").remote(game_id)
     r = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)
-    note = None
     if r.get("skipped"):
-        other = "white" if jersey == "blue" else "blue"
-        r = fn("pucktracker-teammodel", "predict").remote(game_id, other)
-        note = (f"No {jersey}-jersey model yet, so the {other}-jersey model sorted players by jersey color. "
-                f"Sorting players on this game trains a {jersey} model.") if not r.get("skipped") else "Color rules only: no team model yet."
-    mark("teams", "done", note)
+        (d / "rink" / "team_pred.json").unlink(missing_ok=True)
+    mark("teams", "done", f"Jersey color rules only: no {jersey}-jersey model yet. Sorting players on this game trains one."
+         if r.get("skipped") else None)
     mark("rink", "running")
     stats = fn("pucktracker-rink", "build").remote(game_id)
     mark("rink", "done")

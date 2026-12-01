@@ -296,6 +296,27 @@ def predict(game_id: str, jersey: str) -> dict:
     return {"tracks": len(pred), "split": {c: top.count(c) for c in ck["classes"]}}
 
 
+@app.function(image=image, volumes={str(DATA): vol}, cpu=4, memory=32768, timeout=3600)
+def torso(game_id: str) -> dict:
+    """Median brightness of the middle of each player's chest, per track: dark jerseys vs white jerseys split
+    cleanly on it (Nov 29: peaks near 50 and 135). Writes rink/torso.json; the rink build uses it."""
+    import cv2
+    import numpy as np
+    vol.reload()
+    n = len(json.loads((gdir(game_id) / "game.json").read_text())["parts"])
+    res = {}
+    for part in range(n):
+        z = np.load(gdir(game_id) / f"team_crops_{part}.npz")
+        for k, im in zip(z["ids"], z["ims"]):
+            t = cv2.cvtColor(im[34:84, 28:56], cv2.COLOR_RGB2HSV)
+            res.setdefault(str(k), []).append(float(np.median(t[..., 2])))
+    out = {k: round(float(np.median(v)), 1) for k, v in res.items()}
+    (gdir(game_id) / "rink").mkdir(parents=True, exist_ok=True)
+    (gdir(game_id) / "rink" / "torso.json").write_text(json.dumps(out))
+    vol.commit()
+    return {"tracks": len(out)}
+
+
 @app.function(image=image, volumes={str(DATA): vol}, cpu=4, memory=16384, timeout=3600)
 def make_sort_pool(game_id: str, n: int = 600) -> dict:
     """Players worth a hand label: tracks that became dots on the rink, not already tagged or fixed,

@@ -605,13 +605,33 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         tmo = pd.read_csv(DATA / "out" / pathlib.Path(p["file"]).stem / "teams.csv")
         for r_ in tmo.itertuples():
             old[(i, int(r_.track_id))] = (r_.team, float(getattr(r_, "colored", 0) or 0))
+    # Dark jerseys against white ones (Nov 29: navy vs white, where the blue-hue rule called everyone white):
+    # chest brightness per track (team_model_app.torso) splits in two clear groups; used for uploaded games
+    # when the split is clean.
+    dark = set()
+    tp = DATA / "games" / game_id / "rink" / "torso.json"
+    if game.get("source") == "upload" and tp.exists():
+        tv = {tuple(map(int, k.split(":"))): v for k, v in json.loads(tp.read_text()).items()}
+        vals = np.array([tv[k] for k in feats if k in tv])
+        if len(vals) > 50:
+            cand = np.arange(60, 160)
+            best = max(cand, key=lambda c: (vals < c).mean() * (vals >= c).mean() * (vals[vals >= c].mean() - vals[vals < c].mean()) ** 2
+                       if 0 < (vals < c).sum() < len(vals) else 0)
+            lo, hi = vals[vals < best], vals[vals >= best]
+            if min(len(lo), len(hi)) > 0.2 * len(vals) and hi.mean() - lo.mean() > 50:
+                dark = {k for k in feats if tv.get(k, 255) < best}
+                print("dark-jersey split at", int(best), len(dark), "of", len(feats))
     team = {}
     for key, v in feats.items():
         v = np.array(v)
         bl, h = np.median(v[:, 0]), np.median(v[:, 1])
         ot, oc = old.get(key, ("unknown", 0.0))
-        is_b = bl > cfg["blue_frac"] or ot == "blue" or oc > 0.2
-        team[key] = "b" if is_b else ("r" if h > cfg["ref_ratio"] * hmed and len(v) >= 3 else "w")
+        is_b = (key in dark) if dark else (bl > cfg["blue_frac"] or ot == "blue" or oc > 0.2)
+        tall = h > cfg["ref_ratio"] * hmed and len(v) >= 3
+        if dark:   # striped referees read as dark, so height decides first
+            team[key] = "r" if tall else ("b" if is_b else "w")
+        else:
+            team[key] = "b" if is_b else ("r" if tall else "w")
     # team fixes made by clicking dots on the /rink page (track key "part:tid" -> team)
     (out / "rules_team.json").write_text(json.dumps({f"{k[0]}:{k[1]}": v for k, v in team.items()}))
     fixp = DATA / "games" / game_id / "rink" / "team_fix.json"
