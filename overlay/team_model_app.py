@@ -23,6 +23,7 @@ import modal
 
 app = modal.App("pucktracker-teammodel")
 vol = modal.Volume.from_name("pucktracker-videos")
+STATUS = modal.Dict.from_name("pucktracker-status", create_if_missing=True)   # "train_<jersey>": progress for the pages
 image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("libgl1", "libglib2.0-0", "git", "ffmpeg")
@@ -159,7 +160,7 @@ def make_prep(dev):
     return prep
 
 
-def finetune(m, X, y, epochs, prep, dev="cuda"):
+def finetune(m, X, y, epochs, prep, dev="cuda", progress=None):
     import numpy as np
     import torch
     import torch.nn as nn
@@ -184,6 +185,8 @@ def finetune(m, X, y, epochs, prep, dev="cuda"):
     loss_f = nn.CrossEntropyLoss(label_smoothing=0.1)
     m.train()
     for s in range(steps):
+        if progress and s % max(1, steps // 20) == 0:
+            progress(s / steps)
         b = rng.choice(len(X), 64, p=w)
         x = prep(X[b])
         if rng.random() < 0.5:
@@ -219,8 +222,9 @@ def predict_tracks(m, head, ids, X, prep):
 
 
 @app.function(image=image, gpu="L4", volumes={str(DATA): vol}, cpu=8, memory=65536, timeout=3 * 3600)
-def train(jersey: str, train_games: list, test_games: list, epochs: int = 6, holdout: dict = None) -> dict:
+def train(jersey: str, train_games: list, test_games: list, epochs: int = 6, holdout: dict = None, report_progress: bool = False) -> dict:
     """holdout {track: label}: kept out of training and scored afterwards; the model is then NOT saved."""
+    import time
     import numpy as np
     import torch
     dev = "cuda"
@@ -238,7 +242,12 @@ def train(jersey: str, train_games: list, test_games: list, epochs: int = 6, hol
         stats[g] = {c: int(sum(v == c for v in lab.values())) for c in CLASSES}
     X, y = np.concatenate(Xs), np.concatenate(ys)
     m = backbone().to(dev)
-    head = finetune(m, X, y, epochs, prep)
+    def progress(f):
+        if report_progress:
+            st = STATUS.get(f"train_{jersey}", {}) or {}
+            st.update(state="running", step="Training the model on the GPU", pct=round(5 + 75 * f), t=time.time())
+            STATUS[f"train_{jersey}"] = st
+    head = finetune(m, X, y, epochs, prep, progress=progress)
     if holdout:
         g = train_games[0]
         ids, Xg = load_crops(g)
@@ -363,17 +372,33 @@ def make_sort_pool(game_id: str, n: int = 600) -> dict:
 
 @app.function(image=image, volumes={str(DATA): vol}, timeout=4 * 3600)
 def retrain(jersey: str, games: list) -> dict:
-    """Retrain the jersey model on every labeled game (tags, fixes, sorted players), then rebuild the rink views."""
-    vol.reload()
-    rep = train.remote(jersey, games, [])
-    build = modal.Function.from_name("pucktracker-rink", "build")
-    for g in games:
-        if (gdir(g) / "rink" / "chunks.pkl").exists():   # only games that already have a rink view
-            build.remote(g, only_produce=True)
-    (DATA / "models" / f"team_{jersey}_last.json").write_text(json.dumps({"done": __import__("time").time(), "report": rep}))
-    vol.commit()
-    return rep
+    """Retrain the jersey model on every labeled game (tags, fixes, sorted players), then rebuild the rink views.
+    Progress goes to the "pucktracker-status" Dict under train_<jersey> for the rink and sort pages."""
+    import time
+    key = f"train_{jersey}"
+    st = {"state": "running", "step": "Starting a GPU", "pct": 2, "started": time.time(), "t": time.time(), "games": games}
+    STATUS[key] = st
 
+    def upd(**kw):
+        cur = STATUS.get(key, {}) or {}
+        cur.update(kw, t=time.time())
+        STATUS[key] = cur
+    try:
+        vol.reload()
+        rep = train.remote(jersey, games, [], report_progress=True)
+        upd(step="Scoring every player with the new model", pct=82)
+        build = modal.Function.from_name("pucktracker-rink", "build")
+        todo = [g for g in games if (gdir(g) / "rink" / "chunks.pkl").exists()]   # only games with a rink view
+        for i, g in enumerate(todo):
+            upd(step=f"Rebuilding the rink view ({i + 1} of {len(todo)})", pct=85 + int(14 * i / max(1, len(todo))), game=g)
+            build.remote(g, only_produce=True)
+        (DATA / "models" / f"team_{jersey}_last.json").write_text(json.dumps({"done": time.time(), "report": rep, "games": games}))
+        vol.commit()
+        upd(state="done", step="Done", pct=100, finished=time.time())
+        return rep
+    except Exception as e:
+        upd(state="failed", step="Stopped", error=str(e)[-300:])
+        raise
 
 @app.local_entrypoint()
 def main(jersey: str = "white", train: str = "2026-09-26", test: str = "2026-09-19", skip_crops: bool = False, epochs: int = 6):

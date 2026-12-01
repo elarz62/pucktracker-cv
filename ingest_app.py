@@ -19,7 +19,7 @@ DATA = pathlib.Path("/data")
 image = modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg").add_local_file("overlay/refs/rinks.json", "/root/rinks.json")
 
 STEPS = [
-    ("track", "Finding players in each video (the longest step, 1 to 2 hours for a full game)"),
+    ("track", "Finding players in each video (the longest step, about 30 to 45 minutes for a full game)"),
     ("master", "Building the game video"),
     ("boxes", "Placing player boxes on the video"),
     ("teams", "Sorting players into teams with the current model"),

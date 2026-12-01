@@ -20,7 +20,8 @@ import modal
 
 app = modal.App("pucktracker-games")
 vol = modal.Volume.from_name("pucktracker-videos", create_if_missing=True)
-TAGS = modal.Dict.from_name("pucktracker-tags", create_if_missing=True)   # {game id: {track: tag}}
+TAGS = modal.Dict.from_name("pucktracker-tags", create_if_missing=True)
+STATUS = modal.Dict.from_name("pucktracker-status", create_if_missing=True)   # team-model retrain progress   # {game id: {track: tag}}
 DATA = pathlib.Path("/data")
 
 image = (
@@ -652,6 +653,32 @@ def web():
             n = len(labels)
         return {"ok": True, "count": n}
 
+    @api.get("/api/games/{game_id}/training")
+    def training(game_id: str, req: Request):
+        """What the team model for this game's jersey knows: retrain progress, this game's sorted players,
+        when the model was last trained and whether this rink view uses it."""
+        check(req)
+        if game_id not in game_ids():
+            raise HTTPException(404)
+        j = jersey_of(game_id)
+        st = STATUS.get(f"train_{j}") or None
+        last = json.loads(vread(f"models/team_{j}_last.json") or b"{}")
+        with SORT_LOCK:
+            labels = dict(sort_labels(game_id))
+        counts = {c: sum(v == c for v in labels.values()) for c in ("ours", "them", "ref", "other", "skip")}
+        pool = json.loads(vread(f"games/{game_id}/sort/pool.json") or b"[]")
+        pred = rink_read(game_id, "team_pred.json")
+        used = None
+        if pred:
+            try:
+                used = json.loads(pred).get("jersey")
+            except Exception:
+                pass
+        rep = (last.get("report") or {}).get("train_labels", {})
+        return JSONResponse({"jersey": j, "status": st, "last_trained": last.get("done"), "trained_games": list(rep) or last.get("games"),
+                             "train_labels": rep.get(game_id), "sorted": counts, "pool": len(pool), "uses_model": used},
+                            headers={"Cache-Control": "no-store"})
+
     @api.post("/api/games/{game_id}/sort/retrain")
     def sort_retrain(game_id: str, req: Request):
         """Retrain this jersey's team model on every game in that jersey, then rebuild their rink views."""
@@ -665,6 +692,10 @@ def web():
             except Exception:
                 return False
         games = [g for g in game_ids() if jersey_of(g) == j and has_crops(g)] or [game_id]
+        cur = STATUS.get(f"train_{j}") or {}
+        if cur.get("state") == "running" and time.time() - cur.get("t", 0) < 15 * 60:
+            return {"ok": True, "jersey": j, "games": cur.get("games", games), "already": True}
+        STATUS[f"train_{j}"] = {"state": "running", "step": "Starting a GPU", "pct": 1, "started": time.time(), "t": time.time(), "games": games}
         modal.Function.from_name("pucktracker-teammodel", "retrain").spawn(j, games)
         return {"ok": True, "jersey": j, "games": games}
 

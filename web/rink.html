@@ -103,6 +103,17 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
 .add .go{font:600 15px var(--body);padding:9px 18px;border-radius:6px;border:0;background:var(--accent);color:#fff;cursor:pointer}
 .add .go:disabled{opacity:.5;cursor:default}
 .add .err{color:#c62828;font-size:14px}
+.train{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;gap:6px;font-size:14px;background:var(--bg)}
+.train[hidden]{display:none}
+.train .hd{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
+.train b{font-family:var(--display);text-transform:uppercase;letter-spacing:.06em;font-size:1rem}
+.pbar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+.pbar i{display:block;height:100%;width:0;background:var(--accent);transition:width .6s ease}
+.pbar.run i{background:repeating-linear-gradient(45deg,var(--accent) 0 10px,color-mix(in srgb,var(--accent) 75%,#fff) 10px 20px);background-size:28px 28px;animation:barmove 1s linear infinite}
+@keyframes barmove{to{background-position:28px 0}}
+@media (prefers-reduced-motion:reduce){.pbar.run i{animation:none}}
+.train .counts{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted)}
+.train .counts span b{font-family:var(--mono);font-size:13px;letter-spacing:0;color:var(--fg);text-transform:none}
 .status{font-size:13px;color:var(--muted)}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
 </style></head><body>
@@ -145,6 +156,9 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
         <a class="tool" id="sortLink" href="/sort" style="text-decoration:none">Sort players</a>
         <button class="tool" id="tRelearn" title="Retrain the team-color model with every fix so far">Relearn colors</button>
         <span class="status" id="learnState"></span>
+      </div>
+      <div class="train" id="trainBox" hidden aria-live="polite"></div>
+      <div class="tools">
         <span class="status">Drawing pauses the video. Drag a placed dot to move it, right-click to remove it. Click a tracked dot to fix its team.</span>
       </div>
     </section>
@@ -240,7 +254,7 @@ async function loadGame(id){
   if(!r.ok){META=null; document.getElementById('count').textContent='Rink view not built for this game yet'; vid.removeAttribute('src'); vid.load(); draw(); return}
   vid.removeAttribute('src'); vid.load();   // close the old game's stream before opening the new one
   META=await r.json(); vid.src=`/video/${id}/master.mp4`; scrub.max=META.duration;
-  getMin(0); draw(); showLearn();
+  getMin(0); draw(); showLearn(); showTraining(id);
 }
 async function showLearn(){const el=document.getElementById('learnState'); try{const r=await fetch(`/api/games/${GAME}/rink/learn?v=${Date.now()}`); if(!r.ok){el.textContent='';return} const L=await r.json();
   el.textContent=`Team model: learned from ${L.fixes} of your fixes and ${L.tags} jersey tags`+(L.learned_right_pct?`, our players colored right ${L.rules_right_pct}% → ${L.learned_right_pct}%.`:'.')}catch(_){el.textContent=''}}
@@ -261,8 +275,11 @@ async function showProc(id){ clearTimeout(procTimer); const el=document.getEleme
   if(!st||st.state==='done'){ el.hidden=!(st&&st.notes&&st.notes.length); if(st&&st.notes&&st.notes.length) el.innerHTML=`<h3>Game added</h3>${st.notes.map(n=>`<p class="status">${n}</p>`).join('')}`; return st }
   const steps=(st.steps||[]).map(s=>`<li data-s="${s.state}">${s.label}${s.state==='done'?' ✓':s.state==='running'?' …':s.state==='skipped'?' (skipped)':s.state==='failed'?' (failed)':''}${s.note?` <span class="n">${s.note}</span>`:''}</li>`).join('');
   const mins=st.started?Math.round((Date.now()/1000-st.started)/60):0;
+  const W={track:55,master:0,boxes:5,teams:10,rink:25,sort:5}; let pct=0;
+  for(const s of st.steps||[]){ const w=W[s.key]??5; if(s.state==='done'||s.state==='skipped') pct+=w; else if(s.state==='running') pct+=w*(s.key==='track'?Math.min(0.9,mins/40):0.4) }
+  pct=Math.round(Math.min(99,pct));
   el.hidden=false; el.innerHTML=st.state==='failed'?`<h3>Processing stopped</h3><ol>${steps}</ol><p class="status">Something went wrong: ${String(st.error||'').replace(/</g,'&lt;').slice(0,300)}. Ask Claude to look at it; your videos are saved.</p>`
-    :`<h3>Processing this game</h3><ol>${steps}</ol><p class="status">${st.state==='queued'?'Starting…':`Running for ${mins} min.`} Usually done in 2 to 3 hours for a full game. You can close this page; the game will be ready here when it finishes.</p>`;
+    :`<h3>Processing this game · ${pct}%</h3><div class="pbar run" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${Math.max(3,pct)}%"></i></div><ol>${steps}</ol><p class="status">${st.state==='queued'?'Starting…':`Running for ${mins} min.`} A full game usually takes about an hour. You can close this page; the game will be ready here when it finishes.</p>`;
   if(st.state!=='failed') procTimer=setTimeout(async()=>{const s2=await showProc(id); if(s2&&s2.state==='done'&&GAME===id){await loadTabs(); loadGame(id)}},30000);
   return st }
 const STD={W:42.5,blue:25,doty:22,goal:89};
@@ -617,4 +634,30 @@ document.getElementById('aGo').onclick=async()=>{
   }catch(e){ ADD.busy=false; renderAdd(); err.textContent=(e.message==='Cancelled'?'Upload cancelled.':'Upload stopped: '+e.message)+' Videos already uploaded are kept; press the button to try again.' }
 };
 window.addEventListener('beforeunload',e=>{if(ADD.busy){e.preventDefault(); e.returnValue=''}});
+
+/* ---------------- team model: training status for this game ---------------- */
+let trainTimer=0, trainWasRunning=false;
+const agoStr=t=>{const m=Math.round((Date.now()/1000-t)/60); return m<1?'just now':m<60?`${m} min ago`:`${Math.floor(m/60)} h ${m%60} min ago`};
+const whenStr=t=>new Date(t*1000).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+async function showTraining(id){ clearTimeout(trainTimer); const el=document.getElementById('trainBox');
+  let T=null; try{const r=await fetch(`/api/games/${id}/training?v=${Date.now()}`); if(r.ok) T=await r.json()}catch(_){}
+  if(GAME!==id) return; if(!T){el.hidden=true; return}
+  const J=T.jersey==='blue'?'Blue':'White', st=T.status, run=st&&st.state==='running'&&(Date.now()/1000-(st.t||0))<20*60;
+  const c=T.sorted||{}, n=(c.ours||0)+(c.them||0)+(c.ref||0)+(c.other||0)+(c.skip||0);
+  const counts=`<div class="counts"><span>Sorted on this game <b>${n}</b>${T.pool?` of ${T.pool}`:''}</span><span>Ours <b>${c.ours||0}</b></span><span>Them <b>${c.them||0}</b></span><span>Refs <b>${c.ref||0}</b></span><span>Not player <b>${c.other||0}</b></span><span>Mixed <b>${c.skip||0}</b></span></div>`;
+  let html;
+  if(run){ html=`<div class="hd"><b>Retraining the ${J.toLowerCase()}-jersey model</b><span class="status">${st.pct||0}% · started ${agoStr(st.started||st.t)}</span></div>
+      <div class="pbar run" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${st.pct||0}"><i style="width:${Math.max(3,st.pct||0)}%"></i></div>
+      <div class="status">${st.step||''}. Usually 15 to 20 minutes; this view reloads by itself when it finishes. You can keep using the page.</div>${counts}`;
+    trainWasRunning=true; trainTimer=setTimeout(()=>showTraining(id),15000) }
+  else {
+    const used=T.uses_model, uses=used?(used===T.jersey?`This view uses it.`:`This view uses the ${used}-jersey model.`):'This view uses jersey color rules only.';
+    const failed=st&&st.state==='failed'?`<div class="status" style="color:#c62828">The last retrain stopped: ${String(st.error||'').replace(/</g,'&lt;').slice(0,160)}</div>`:'';
+    const tl=T.train_labels; const trainedHere=tl?` It learned from ${tl.ours} ours, ${tl.them} them, ${tl.ref} refs and ${tl.other} not-player examples from this game, your sorts plus automatic labels.`:'';
+    html=`<div class="hd"><b>${J}-jersey team model</b><span class="status">${T.last_trained?`Last trained ${whenStr(T.last_trained)}`:'Not trained yet'}</span></div>
+      <div class="status">${T.last_trained?(tl?'Trained with this game.':'Not trained on this game yet.')+trainedHere+' '+uses:`No ${J.toLowerCase()}-jersey model yet. Sort players on this game and press Retrain to make one. `+uses}</div>${failed}${counts}`;
+    if(trainWasRunning&&st&&st.state==='done'){ trainWasRunning=false; const t=vid.currentTime; loadGame(id).then(()=>vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true})) }
+  }
+  el.innerHTML=html; el.hidden=false;
+}
 </script></body></html>
