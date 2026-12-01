@@ -270,6 +270,32 @@ def train(jersey: str, train_games: list, test_games: list, epochs: int = 6, hol
     return report
 
 
+@app.function(image=image, gpu="L4", volumes={str(DATA): vol}, cpu=8, memory=32768, timeout=2 * 3600)
+def predict(game_id: str, jersey: str) -> dict:
+    """Team calls for a new game with the saved model for this jersey (no training)."""
+    import numpy as np
+    import torch
+    import torch.nn as nn
+    vol.reload()
+    mp = DATA / "models" / f"team_{jersey}.pt"
+    if not mp.exists():
+        return {"skipped": f"no {jersey} model yet"}
+    dev = "cuda"
+    ck = torch.load(mp, map_location=dev)
+    m = backbone().to(dev)
+    m.load_state_dict(ck["model"])
+    m.eval()
+    head = nn.Linear(768, len(ck["classes"])).to(dev)
+    head.load_state_dict(ck["head"])
+    ids, X = load_crops(game_id)
+    pred = predict_tracks(m, head, ids, X, make_prep(dev))
+    (gdir(game_id) / "rink").mkdir(parents=True, exist_ok=True)
+    (gdir(game_id) / "rink" / "team_pred.json").write_text(json.dumps({"jersey": jersey, "classes": ck["classes"], "tracks": pred}))
+    vol.commit()
+    top = [ck["classes"][int(np.argmax(p))] for p in pred.values()]
+    return {"tracks": len(pred), "split": {c: top.count(c) for c in ck["classes"]}}
+
+
 @app.function(image=image, volumes={str(DATA): vol}, cpu=4, memory=16384, timeout=3600)
 def make_sort_pool(game_id: str, n: int = 600) -> dict:
     """Players worth a hand label: tracks that became dots on the rink, not already tagged or fixed,

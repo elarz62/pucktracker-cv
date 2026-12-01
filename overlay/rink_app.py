@@ -33,6 +33,20 @@ S = 0.5  # mask scale
 
 
 # ---------------------------------------------------------------- camera model
+
+def load_game(game_id: str) -> dict:
+    """Game definition: the repo copy for the original games, else the one written by an upload."""
+    p = pathlib.Path("/root/games") / f"{game_id}.json"
+    if p.exists():
+        return json.loads(p.read_text())
+    return json.loads((DATA / "games" / game_id / "game.json").read_text())
+
+
+def refs_dir(game_id: str, game: dict = None) -> pathlib.Path:
+    """Camera calibration folder. Uploaded games reuse the calibration of the same rink."""
+    game = game or load_game(game_id)
+    return pathlib.Path("/root/refs") / (game.get("refs") or game_id)
+
 def _np():
     import numpy as np
     return np
@@ -275,8 +289,9 @@ def map_chunk(game_id: str, part: int, file: str, t0: float, t1: float, fps_src:
     import cv2
     import numpy as np
     import pandas as pd
-    cfg = json.loads((pathlib.Path("/root/refs") / game_id / "rink.json").read_text())
-    mp = Mapper(cfg, pathlib.Path("/root/refs") / game_id)
+    rd = refs_dir(game_id)
+    cfg = json.loads((rd / "rink.json").read_text())
+    mp = Mapper(cfg, rd)
     stem = pathlib.Path(file).stem
     tr = pd.read_csv(DATA / "out" / stem / "tracks.csv", usecols=["frame", "track_id", "x1", "y1", "x2", "y2"])
     tr = tr[(tr.frame >= (t0 - 1) * fps_src) & (tr.frame <= (t1 + 1) * fps_src)]
@@ -405,7 +420,7 @@ def color_chunk(game_id: str, part: int, file: str, t0: float, t1: float, fps_sr
 def build(game_id: str, chunk: float = 60.0, link_s: float = 1.5, hold_end_s: float = 1.0, only_produce: bool = False) -> dict:
     import numpy as np
     import pickle
-    game = json.loads((pathlib.Path("/root/games") / f"{game_id}.json").read_text())
+    game = load_game(game_id)
     out = DATA / "games" / game_id / "rink"
     out.mkdir(parents=True, exist_ok=True)
     cache = out / "chunks.pkl"
@@ -464,7 +479,7 @@ def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
     keys = [k for k in colors if k in feats and k in team]
     if not keys:
         return {"changed": {}, "fixes": len(fixes), "note": "no color samples"}
-    game = json.loads((pathlib.Path("/root/games") / f"{game_id}.json").read_text())
+    game = load_game(game_id)
     ours = "b" if str(game.get("jersey", game.get("team_color", "white"))).startswith("b") else "w"
 
     def xrow(k):
@@ -546,7 +561,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     import numpy as np
     import pandas as pd
     from scipy.spatial.transform import Rotation as Rot, Slerp
-    cfg = json.loads((pathlib.Path("/root/refs") / game_id / "rink.json").read_text())
+    cfg = json.loads((refs_dir(game_id, game) / "rink.json").read_text())
     C, k1, b, dy, g = np.array(cfg["C"]), (cfg["k1"], cfg.get("k2", 0.0)), cfg["blue"], cfg["doty"], cfg["goal"]
     lags = game.get("box_lags") or [0.0] * len(game["parts"])   # source video -> master.mp4 delay per file
     offs, t = [], 0.0

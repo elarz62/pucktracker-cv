@@ -29,6 +29,7 @@ image = (
     .pip_install("fastapi[standard]==0.115.12", "aiofiles==24.1.0", "pandas==2.2.3")
     .add_local_dir("games", "/root/games")
     .add_local_dir("web", "/root/web")
+    .add_local_file("overlay/refs/rinks.json", "/root/rinks.json")
 )
 
 
@@ -40,7 +41,19 @@ def load_game(game_id: str) -> dict:
     p = game_dir(game_id) / "game.json"
     if p.exists():
         return json.loads(p.read_text())
-    return json.loads((pathlib.Path("/root/games") / f"{game_id}.json").read_text())
+    try:   # an uploaded game this container's mount hasn't seen yet
+        return json.loads(b"".join(vol.read_file(f"games/{game_id}/game.json")))
+    except Exception:
+        return json.loads((pathlib.Path("/root/games") / f"{game_id}.json").read_text())
+
+
+def game_def(game_id: str) -> dict:
+    """The definition to build from: the repo copy for the original games, else the uploaded one."""
+    p = pathlib.Path("/root/games") / f"{game_id}.json"
+    if p.exists():
+        return json.loads(p.read_text())
+    vol.reload()
+    return json.loads((game_dir(game_id) / "game.json").read_text())
 
 
 def offsets(game: dict) -> list:
@@ -61,7 +74,7 @@ def run(cmd: list):
 @app.function(image=image, volumes={str(DATA): vol}, cpu=8, memory=8192, timeout=3 * 60 * 60)
 def make_master(game_id: str, height: int = 720, crf: int = 23) -> dict:
     """Trim each file to the game window and join them into one video that starts at puck drop."""
-    game = json.loads((pathlib.Path("/root/games") / f"{game_id}.json").read_text())
+    game = game_def(game_id)
     d = game_dir(game_id)
     d.mkdir(parents=True, exist_ok=True)
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
@@ -214,8 +227,39 @@ def web():
         if req.cookies.get("pt") not in keys and req.query_params.get("k") not in keys:
             raise HTTPException(401, "Open the link you were given.")
 
+    UPLOADED = {"t": 0.0, "ids": []}
+
+    def uploaded_ids() -> list:
+        """Games added from the page: games/<id>/game.json with "source": "upload" (read through the volume
+        API, since this container's mount can't reload while a video streams)."""
+        if time.time() - UPLOADED["t"] > 10:
+            ids = []
+            try:
+                for e in vol.listdir("games"):
+                    gid = e.path.split("/")[-1]
+                    if gid in local_ids:
+                        continue
+                    try:
+                        g = json.loads(b"".join(vol.read_file(f"games/{gid}/game.json")))
+                        if g.get("source") == "upload":
+                            ids.append(gid)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            UPLOADED.update(t=time.time(), ids=sorted(ids))
+        return UPLOADED["ids"]
+
+    local_ids = sorted(p.stem for p in games_src.glob("*.json") if not p.stem.endswith(".drafts"))
+
     def game_ids() -> list:
-        return sorted(p.stem for p in games_src.glob("*.json") if not p.stem.endswith(".drafts"))
+        return local_ids + uploaded_ids()
+
+    def read_status(game_id: str):
+        try:
+            return json.loads(b"".join(vol.read_file(f"games/{game_id}/status.json")))
+        except Exception:
+            return None
 
     def extras(game_id: str) -> dict:
         p = games_src / f"{game_id}.drafts.json"
@@ -257,8 +301,137 @@ def web():
         out = []
         for g in game_ids():
             game = load_game(g)
-            out.append({"id": g, "title": game.get("title", g), "ready": (game_dir(g) / "master.mp4").exists()})
+            st = read_status(g) if g not in local_ids else None
+            out.append({"id": g, "title": game.get("title", g), "ready": st is None or st.get("state") == "done",
+                        "status": st})
         return out
+
+    @api.get("/api/games/{game_id}/status")
+    def game_status(game_id: str, req: Request):
+        check(req)
+        return JSONResponse(read_status(game_id) or {"state": "done"}, headers={"Cache-Control": "no-store"})
+
+    # ------------------------------------------------ adding a game: chunked upload, then processing
+    RINKS = json.loads(pathlib.Path("/root/rinks.json").read_text())
+    UP = DATA / "uploads"
+    import re
+    import uuid
+
+    @api.get("/api/rinks")
+    def rinks(req: Request):
+        check(req)
+        return {k: v["name"] for k, v in RINKS.items()}
+
+    @api.post("/api/upload/start")
+    async def upload_start(req: Request):
+        """Body {"name", "size"}. Returns an upload id; send the file with PUT /api/upload/<id>?offset=N."""
+        check(req)
+        b = await req.json()
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", pathlib.Path(str(b.get("name", "video.mp4"))).name)
+        if not name.lower().endswith((".mp4", ".mov", ".m4v")):
+            raise HTTPException(400, "Videos must be .mp4 or .mov files.")
+        size = int(b.get("size") or 0)
+        if size <= 0 or size > 8 << 30:
+            raise HTTPException(400, "File size not allowed.")
+        UP.mkdir(parents=True, exist_ok=True)
+        uid = uuid.uuid4().hex
+        (UP / f"{uid}.json").write_text(json.dumps({"name": name, "size": size}))
+        (UP / f"{uid}.part").write_bytes(b"")
+        return {"id": uid, "received": 0}
+
+    def up_info(uid: str):
+        if not re.fullmatch(r"[0-9a-f]{32}", uid) or not (UP / f"{uid}.json").exists():
+            raise HTTPException(404, "Upload not found. Start it again.")
+        return json.loads((UP / f"{uid}.json").read_text())
+
+    @api.get("/api/upload/{uid}")
+    def upload_state(uid: str, req: Request):
+        check(req)
+        up_info(uid)
+        return {"received": (UP / f"{uid}.part").stat().st_size}
+
+    @api.put("/api/upload/{uid}")
+    async def upload_chunk(uid: str, req: Request):
+        check(req)
+        info = up_info(uid)
+        off = int(req.query_params.get("offset", "-1"))
+        data = await req.body()
+        part = UP / f"{uid}.part"
+        have = part.stat().st_size
+        if off + len(data) <= have:          # a retry of a chunk that already arrived
+            return {"received": have}
+        if off != have or have + len(data) > info["size"]:
+            raise HTTPException(409, f"Expected offset {have}")
+        with open(part, "ab") as f:
+            f.write(data)
+        return {"received": have + len(data)}
+
+    @api.post("/api/upload/{uid}/finish")
+    def upload_finish(uid: str, req: Request):
+        check(req)
+        info = up_info(uid)
+        part = UP / f"{uid}.part"
+        if part.stat().st_size != info["size"]:
+            raise HTTPException(409, "The upload is not complete.")
+        vids = DATA / "videos"
+        name, n = info["name"], 2
+        while (vids / name).exists():        # never replace a video an existing game uses
+            name = f"{pathlib.Path(info['name']).stem}_{n}{pathlib.Path(info['name']).suffix}"
+            n += 1
+        part.rename(vids / name)
+        (UP / f"{uid}.json").unlink()
+        vol.commit()
+        return {"file": name}
+
+    @api.post("/api/games/new")
+    async def new_game(req: Request):
+        """Body {"date", "opponent", "jersey", "rink", "parts": [{"file", "start", "end"}]}: save the game and
+        start processing it."""
+        check(req)
+        b = await req.json()
+        date = str(b.get("date", ""))
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            raise HTTPException(400, "Pick the game date.")
+        jersey = b.get("jersey")
+        if jersey not in ("white", "blue"):
+            raise HTTPException(400, "Pick our jersey color.")
+        parts = b.get("parts") or []
+        if not 1 <= len(parts) <= 3:
+            raise HTTPException(400, "Add one to three videos.")
+        reload()
+        clean = []
+        for p in parts:
+            f = pathlib.Path(str(p.get("file", ""))).name
+            if not (DATA / "videos" / f).exists():
+                try:
+                    vol.read_file(f"videos/{f}").__next__()
+                except Exception:
+                    raise HTTPException(400, f"Video {f} has not finished uploading.")
+            a, z = float(p.get("start", 0)), float(p.get("end", 0))
+            if not 0 <= a < z:
+                raise HTTPException(400, f"Start must be before end in {f}.")
+            clean.append({"file": f, "start": round(a, 2), "end": round(z, 2)})
+        gid, n = date, 2
+        taken = set(game_ids())
+        while gid in taken:
+            gid = f"{date}-{n}"
+            n += 1
+        rink = b.get("rink") if b.get("rink") in RINKS else None
+        opp = str(b.get("opponent") or "").strip()[:60]
+        import datetime
+        label = datetime.date.fromisoformat(date).strftime("%b %-d")
+        game = {"id": gid, "title": f"{label} vs {opp}" if opp else f"{label} game", "opponent": opp,
+                "rink": RINKS[rink]["name"] if rink else (str(b.get("rink_name") or "").strip()[:80] or "Unknown rink"),
+                "rink_key": rink, "refs": RINKS[rink]["refs"] if rink else None, "team_color": jersey,
+                "parts": clean, "source": "upload", "added": time.time()}
+        d = game_dir(gid)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "game.json").write_text(json.dumps(game, indent=2))
+        (d / "status.json").write_text(json.dumps({"state": "queued", "step": "Waiting to start", "t": time.time()}))
+        vol.commit()
+        UPLOADED["t"] = 0
+        modal.Function.from_name("pucktracker-ingest", "process").spawn(gid)
+        return {"id": gid, "title": game["title"]}
 
     @api.get("/api/games/{game_id}")
     def game(game_id: str, req: Request):
@@ -553,6 +726,12 @@ def web():
     @api.get("/video/{game_id}/master.mp4")
     def master(game_id: str, req: Request):
         check(req)
+        if not (game_dir(game_id) / "master.mp4").exists():   # a new game built since this container started
+            for _ in range(3):
+                reload()
+                if (game_dir(game_id) / "master.mp4").exists():
+                    break
+                time.sleep(1)
         return send_video(game_dir(game_id) / "master.mp4", req, f"{game_id}-game.mp4")
 
     @api.get("/video/{game_id}/players/{number}.mp4")
