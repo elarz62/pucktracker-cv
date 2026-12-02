@@ -764,6 +764,70 @@ def web():
         cache = "private, max-age=3600" if name.isdigit() else "no-store"
         return Response(data, media_type="application/json", headers={"Cache-Control": cache})
 
+    @api.get("/coach")
+    def coach_page(req: Request):
+        if req.query_params.get("k") in keys:
+            r = RedirectResponse("/coach", 303)
+            r.set_cookie("pt", req.query_params["k"], max_age=365 * 86400, httponly=True, secure=True, samesite="lax")
+            return r
+        check(req)
+        return HTMLResponse((pathlib.Path("/root/web") / "coach.html").read_text())
+
+    def coach_read(game_id: str, name: str):
+        try:
+            return b"".join(vol.read_file(f"games/{game_id}/coach/{name}"))
+        except Exception:
+            return None
+
+    @api.get("/api/coach/games")
+    def coach_games(req: Request):
+        """Games that have coaching moments."""
+        check(req)
+        out = []
+        for gid in game_ids():
+            if coach_read(gid, "moments.json") is not None:
+                out.append({"id": gid, "title": (load_game(gid) or {}).get("title", gid)})
+        return out
+
+    @api.get("/api/games/{game_id}/coach")
+    def coach_moments(game_id: str, req: Request):
+        check(req)
+        m = coach_read(game_id, "moments.json")
+        if m is None:
+            raise HTTPException(404, "No coaching moments for this game yet.")
+        d = json.loads(m)
+        d["grades"] = json.loads(coach_read(game_id, "grades.json") or b"{}")
+        return JSONResponse(d, headers={"Cache-Control": "no-store"})
+
+    @api.get("/api/games/{game_id}/coach/img/{n}.png")
+    def coach_img(game_id: str, n: str, req: Request):
+        check(req)
+        if not n.isdigit():
+            raise HTTPException(400)
+        b = coach_read(game_id, f"{n}.png")
+        if b is None:
+            raise HTTPException(404)
+        return Response(b, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+    @api.post("/api/games/{game_id}/coach/grade")
+    async def coach_grade(game_id: str, req: Request):
+        """Body {"id": 3, "grade": "useful"|"not_useful"|"wrong", "note": "..."}: Eric's call on one moment."""
+        check(req)
+        body = await req.json()
+        mid, grade = str(int(body.get("id"))), body.get("grade")
+        if game_id not in game_ids() or grade not in ("useful", "not_useful", "wrong", None):
+            raise HTTPException(400)
+        g = json.loads(coach_read(game_id, "grades.json") or b"{}")
+        if grade is None:
+            g.pop(mid, None)
+        else:
+            g[mid] = {"grade": grade, "note": str(body.get("note") or "")[:2000], "at": time.time()}
+        d = game_dir(game_id) / "coach"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "grades.json").write_text(json.dumps(g))
+        vol.commit()
+        return {"ok": True, "graded": len(g)}
+
     @api.get("/video/{game_id}/master.mp4")
     def master(game_id: str, req: Request):
         check(req)

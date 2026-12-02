@@ -1,0 +1,128 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Coaching Moments</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#eef1f4; --panel:#ffffff; --fg:#17202a; --muted:#5b6774; --line:#d5dbe2; --accent:#1f5fae;
+  --good:#1f9d55; --bad:#c0392b; --meh:#8a6d00; --cue:#fff6d6; --cueline:#f2b705;
+  --display:"Barlow Condensed","Arial Narrow",sans-serif; --body:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#10151b; --panel:#18202a; --fg:#e8edf2; --muted:#9aa7b4; --line:#2a3441; --accent:#6aa5f0; --cue:#2b2614; --cueline:#b88a00; color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10151b; --panel:#18202a; --fg:#e8edf2; --muted:#9aa7b4; --line:#2a3441; --accent:#6aa5f0; --cue:#2b2614; --cueline:#b88a00; color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.5}
+.wrap{max-width:1400px;margin:0 auto;padding:20px max(16px,env(safe-area-inset-left,0px)) 48px;display:grid;gap:16px}
+header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:12px}
+h1{font-family:var(--display);font-weight:700;font-size:2rem;letter-spacing:.02em;margin:0;text-transform:uppercase}
+.sub{color:var(--muted);margin:0;max-width:75ch}
+a{color:var(--accent)}
+.grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:900px){.grid{grid-template-columns:1fr}}
+.player{position:sticky;top:12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;display:grid;gap:8px}
+@media (max-width:900px){.player{position:static}}
+.player video{width:100%;aspect-ratio:16/9;background:#000;border-radius:6px;display:block}
+.now{font-family:var(--display);font-size:1.25rem;text-transform:uppercase;letter-spacing:.02em}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:var(--muted);font-size:14px}
+.list{display:grid;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:grid;gap:10px}
+.card.on{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 30%,transparent)}
+.top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.kind{font:600 12px var(--body);text-transform:uppercase;letter-spacing:.05em;color:var(--accent)}
+.when{font-family:var(--mono);font-size:13px;color:var(--muted)}
+h2{margin:0;font-family:var(--display);font-size:1.35rem;letter-spacing:.01em}
+.card img{width:100%;border-radius:6px;border:1px solid var(--line);background:#eef3f7}
+.card p{margin:0}
+.lbl{font-weight:600}
+.cue{background:var(--cue);border-left:4px solid var(--cueline);padding:8px 10px;border-radius:4px;font-weight:600}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+button,.btn{font:500 14px var(--body);border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:6px 12px;border-radius:6px;cursor:pointer;text-decoration:none}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.grade button[aria-pressed="true"][data-g="useful"]{background:var(--good);border-color:var(--good);color:#fff}
+.grade button[aria-pressed="true"][data-g="not_useful"]{background:var(--meh);border-color:var(--meh);color:#fff}
+.grade button[aria-pressed="true"][data-g="wrong"]{background:var(--bad);border-color:var(--bad);color:#fff}
+textarea{width:100%;min-height:52px;font:14px var(--body);color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;resize:vertical}
+.saved{font-size:13px;color:var(--muted)}
+.tally{font-size:14px;color:var(--muted)}
+select{font:14px var(--body);padding:4px 8px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--fg)}
+</style></head><body><div class="wrap">
+<header>
+  <div><h1>Coaching moments</h1><p class="sub" id="note"></p></div>
+  <div class="ctl"><select id="game" aria-label="Game"></select><a id="rinkLink" href="/rink">Rink view</a></div>
+</header>
+<div class="grid">
+  <section class="player" aria-label="Clip player">
+    <div class="now" id="nowTitle">Pick a moment</div>
+    <video id="vid" preload="metadata" playsinline controls></video>
+    <div class="ctl"><button id="replay">Replay clip</button><label><input type="checkbox" id="slow"> Half speed</label><span class="tally" id="tally"></span></div>
+  </section>
+  <section class="list" id="list" aria-label="Moments"></section>
+</div>
+</div>
+<script>
+const vid=document.getElementById('vid'), list=document.getElementById('list');
+let GAME=null, DATA=null, CUR=null, stopAt=null;
+const fmt=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+vid.addEventListener('timeupdate',()=>{if(stopAt!=null&&vid.currentTime>=stopAt){vid.pause();stopAt=null}});
+document.getElementById('slow').onchange=e=>{vid.playbackRate=e.target.checked?0.5:1};
+document.getElementById('replay').onclick=()=>{if(CUR)play(CUR)};
+function play(m){
+  CUR=m; document.querySelectorAll('.card').forEach(c=>c.classList.toggle('on',+c.dataset.id===m.id));
+  document.getElementById('nowTitle').textContent=`P${m.period} · ${fmt(m.t)} · ${m.title}`;
+  const go=()=>{vid.currentTime=m.start; stopAt=m.end; vid.playbackRate=document.getElementById('slow').checked?0.5:1; vid.play().catch(()=>{})};
+  if(vid.readyState>=1) go(); else vid.addEventListener('loadedmetadata',go,{once:true});
+  if(matchMedia('(max-width:900px)').matches) vid.scrollIntoView({behavior:'smooth',block:'start'});
+}
+function tally(){const g=DATA.grades||{}, n=Object.keys(g).length, c=k=>Object.values(g).filter(x=>x.grade===k).length;
+  document.getElementById('tally').textContent=`Graded ${n} of ${DATA.moments.length}: ${c('useful')} useful, ${c('not_useful')} not useful, ${c('wrong')} wrong read`}
+async function grade(m,g,note,el){
+  const cur=(DATA.grades||{})[m.id]; const val=(cur&&cur.grade===g&&note===undefined)?null:g;
+  const body={id:m.id,grade:val,note:note!==undefined?note:(cur?cur.note:'')};
+  if(val===null) body.grade=null;
+  try{const r=await fetch(`/api/games/${GAME}/coach/grade`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); if(!r.ok) throw 0;
+    DATA.grades=DATA.grades||{}; if(val===null) delete DATA.grades[m.id]; else DATA.grades[m.id]={grade:val,note:body.note};
+    el.querySelectorAll('.grade button').forEach(b=>b.setAttribute('aria-pressed',val!==null&&b.dataset.g===val)); el.querySelector('.saved').textContent=val===null?'Grade cleared':'Saved'; tally()}
+  catch(_){el.querySelector('.saved').textContent='Could not save. Try again.'}
+}
+function render(){
+  document.getElementById('note').textContent=DATA.note||'';
+  list.innerHTML='';
+  for(const m of DATA.moments){
+    const g=(DATA.grades||{})[m.id];
+    const el=document.createElement('article'); el.className='card'; el.dataset.id=m.id;
+    el.innerHTML=`<div class="top"><span class="kind">${esc(m.kind)}</span><span class="when">Period ${m.period} · video ${fmt(m.t)}</span></div>
+      <h2>${esc(m.title)}</h2>
+      <img alt="Rink snapshot: ${esc(m.title)}" loading="lazy" src="/api/games/${GAME}/coach/img/${m.id}.png">
+      <p><span class="lbl">What we saw.</span> ${esc(m.saw)}</p>
+      <p><span class="lbl">Why it matters.</span> ${esc(m.why)}</p>
+      <p class="cue">${esc(m.cue)}</p>
+      <div class="btns"><button class="primary" data-act="play">Play clip (${Math.round(m.end-m.start)} s)</button><a class="btn" href="/rink?game=${encodeURIComponent(GAME)}&t=${m.start}">Open in rink view</a></div>
+      <div class="btns grade" role="group" aria-label="Grade this moment">
+        <button data-g="useful" aria-pressed="${g&&g.grade==='useful'}">Useful</button>
+        <button data-g="not_useful" aria-pressed="${g&&g.grade==='not_useful'}">Not useful</button>
+        <button data-g="wrong" aria-pressed="${g&&g.grade==='wrong'}">Wrong read</button></div>
+      <textarea placeholder="Optional note: what the AI missed, or what you'd tell the kids">${esc(g?g.note:'')}</textarea><span class="saved"></span>`;
+    const ta=el.querySelector('textarea');
+    el.querySelector('[data-act="play"]').onclick=()=>play(m);
+    el.querySelector('img').onclick=()=>play(m);
+    el.querySelectorAll('.grade button').forEach(b=>b.onclick=()=>{const cur=(DATA.grades||{})[m.id]; grade(m,b.dataset.g,(cur&&cur.grade===b.dataset.g)?undefined:ta.value,el)});
+    ta.onchange=()=>{const cur=(DATA.grades||{})[m.id]; if(!cur){el.querySelector('.saved').textContent='Pick a grade above and the note saves with it.';return} grade(m,cur.grade,ta.value,el)};
+    list.appendChild(el);
+  }
+  tally();
+}
+async function load(id){
+  GAME=id; history.replaceState(null,'',`/coach?game=${encodeURIComponent(id)}`);
+  document.getElementById('rinkLink').href=`/rink?game=${encodeURIComponent(id)}`;
+  const r=await fetch(`/api/games/${id}/coach`); if(!r.ok){list.textContent='No coaching moments for this game yet.';return}
+  DATA=await r.json(); vid.src=`/video/${id}/master.mp4`; render();
+}
+(async()=>{
+  const games=await (await fetch('/api/coach/games')).json(); const sel=document.getElementById('game');
+  sel.innerHTML=games.map(g=>`<option value="${esc(g.id)}">${esc(g.title)}</option>`).join('');
+  const want=new URLSearchParams(location.search).get('game'); const id=games.some(g=>g.id===want)?want:(games[0]&&games[0].id);
+  if(!id){list.textContent='No coaching moments yet.';return}
+  sel.value=id; sel.onchange=()=>load(sel.value); load(id);
+})();
+</script></body></html>

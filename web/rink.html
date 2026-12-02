@@ -157,6 +157,7 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
         <button class="tool" id="tP" aria-pressed="false">+ Puck</button>
         <button class="tool" id="tClear">Clear drawings</button>
         <a class="tool" id="sortLink" href="/sort" style="text-decoration:none">Sort players</a>
+        <a class="tool" id="coachLink" href="/coach" style="text-decoration:none">Coaching moments</a>
         <button class="tool" id="tRelearn" title="Retrain the team-color model with every fix so far">Relearn colors</button>
         <span class="status" id="learnState"></span>
       </div>
@@ -222,6 +223,7 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
 
 <script>
 const params=new URLSearchParams(location.search);
+let START_T=+(params.get('t')||0);   // ?t= seconds: open the game at that moment (links from the coaching page)
 let GAME=params.get('game')||'2026-09-26';
 const vid=document.getElementById('vid'), vcan=document.getElementById('vcan'), rcan=document.getElementById('rcan');
 const scrub=document.getElementById('scrub'), clock=document.getElementById('clock'), playBtn=document.getElementById('play');
@@ -249,7 +251,7 @@ async function loadGame(id){
   GAME=id; MIN={}; drawings=[]; placed=[]; DOTFIX={};
   fetch(`/api/games/${id}/rink/dotfix`).then(r=>r.ok?r.json():{}).then(d=>{DOTFIX=d||{}; draw()});
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
-  document.getElementById('sortLink').href=`/sort?game=${encodeURIComponent(id)}`; history.replaceState(null,'',`/rink?game=${encodeURIComponent(id)}`);
+  document.getElementById('sortLink').href=`/sort?game=${encodeURIComponent(id)}`; document.getElementById('coachLink').href=`/coach?game=${encodeURIComponent(id)}`; history.replaceState(null,'',`/rink?game=${encodeURIComponent(id)}`);
   document.getElementById('gameName').textContent=GAMES[id]?.title||id; document.getElementById('learnState').textContent='';
   const st=GAMES[id]&&GAMES[id].status? await showProc(id) : (document.getElementById('proc').hidden=true, null);
   if(st&&st.state!=='done'){META=null; document.getElementById('count').textContent='Processing'; vid.removeAttribute('src'); vid.load(); draw(); return}
@@ -257,6 +259,7 @@ async function loadGame(id){
   if(!r.ok){META=null; document.getElementById('count').textContent='Rink view not built for this game yet'; vid.removeAttribute('src'); vid.load(); draw(); return}
   vid.removeAttribute('src'); vid.load();   // close the old game's stream before opening the new one
   META=await r.json(); vid.src=`/video/${id}/master.mp4`; scrub.max=META.duration;
+  if(START_T>0){const t0=START_T; START_T=0; vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t0; draw()},{once:true})}
   getMin(0); draw(); showLearn(); showTraining(id);
 }
 async function showLearn(){const el=document.getElementById('learnState'); try{const r=await fetch(`/api/games/${GAME}/rink/learn?v=${Date.now()}`); if(!r.ok){el.textContent='';return} const L=await r.json();
