@@ -168,7 +168,7 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
   </div>
 
   <div class="transport">
-    <button class="skip" id="back10" aria-label="Back 10 seconds">&#8634; 10s</button><button class="play" id="play">Play</button><button class="skip" id="fwd10" aria-label="Forward 10 seconds">10s &#8635;</button>
+    <button class="skip" id="back10" aria-label="Back 10 seconds">&#8634; 10s</button><button class="skip" id="back1" aria-label="Back 1 second" title="Back 1 second (comma key)">&#8634; 1s</button><button class="play" id="play">Play</button><button class="skip" id="fwd10" aria-label="Forward 10 seconds">10s &#8635;</button>
     <input type="range" id="scrub" min="0" max="3600" step="0.01" value="0" aria-label="Seek">
     <span class="clock" id="clock">0:00 / 0:00</span>
     <div class="opts">
@@ -391,7 +391,7 @@ function draw(){
 function loop(){draw(); if(!vid.paused) requestAnimationFrame(loop)}
 playBtn.onclick=()=>{ if(vid.paused) vid.play(); else vid.pause() };
 function skip(d){vid.currentTime=Math.max(0,Math.min((vid.duration||1e9)-0.1,vid.currentTime+d)); draw()}
-document.getElementById('back10').onclick=()=>skip(-10); document.getElementById('fwd10').onclick=()=>skip(10);
+document.getElementById('back10').onclick=()=>skip(-10); document.getElementById('back1').onclick=()=>skip(-1); document.getElementById('fwd10').onclick=()=>skip(10);
 vid.addEventListener('play',()=>{playBtn.textContent='Pause'; requestAnimationFrame(loop)});
 vid.addEventListener('pause',()=>{playBtn.textContent='Play'; draw()});
 vid.addEventListener('seeked',draw); vid.addEventListener('loadeddata',draw);
@@ -399,7 +399,7 @@ scrub.addEventListener('input',()=>{vid.currentTime=+scrub.value; draw()});
 document.getElementById('oSlow').onchange=e=>{vid.playbackRate=e.target.checked?0.5:1};
 ['oLines','oCam','oTrail','oHeld'].forEach(id=>document.getElementById(id).onchange=draw);
 window.addEventListener('resize',draw);
-document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return; if(e.code==='Space'){e.preventDefault();playBtn.click()} if(e.code==='ArrowRight'){skip(e.shiftKey?10:5)} if(e.code==='ArrowLeft'){skip(e.shiftKey?-10:-5)}});
+document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return; if(e.code==='Space'){e.preventDefault();playBtn.click()} if(e.code==='ArrowRight'){skip(e.shiftKey?10:5)} if(e.code==='ArrowLeft'){skip(e.shiftKey?-10:-5)} if(e.code==='Comma'){skip(-1)}});
 let SHOWN=[], HOV=null;
 document.getElementById('oBoxes').onchange=draw;
 function boxAt(e){const r=vcan.getBoundingClientRect(), x=(e.clientX-r.left)/r.width*1920, y=(e.clientY-r.top)/r.height*1080;
