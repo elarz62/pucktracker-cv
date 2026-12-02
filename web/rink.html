@@ -6,7 +6,7 @@
 :root{
   --bg:#eef1f4; --panel:#ffffff; --fg:#17202a; --muted:#5b6774; --line:#d5dbe2;
   --accent:#1f5fae; --ice:#f7fafc; --rinkline:#b8c2cc; --red:#d0312d; --blue:#2c5fb8;
-  --us:#ffffff; --usring:#17202a; --them:#2f6fe0; --ref:#2b2b2b; --pen:#f2b705;
+  --us:#ffffff; --usring:#17202a; --them:#2f6fe0; --ref:#1f9d55; --pen:#f2b705;
   --display:"Barlow Condensed","Arial Narrow",sans-serif; --body:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
@@ -40,6 +40,9 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted);align-items:center}
 .fixmenu{position:absolute;z-index:20;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:6px;display:flex;flex-direction:column;gap:2px;min-width:150px}
 .fixmenu[hidden]{display:none}
+.pensw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:6px;vertical-align:middle;border:1px solid rgba(0,0,0,.25)}
+.fixmenu .pc{display:flex;align-items:center;gap:8px}
+.fixmenu .pc i{width:14px;height:14px;border-radius:50%;border:1px solid rgba(0,0,0,.25)}
 .fixmenu .fm-h{font:600 12px var(--body);color:var(--muted);padding:2px 8px 4px}
 .fixmenu button{font:500 14px var(--body);text-align:left;border:0;background:none;color:var(--fg);padding:6px 8px;border-radius:5px;cursor:pointer}
 .fixmenu button:hover{background:var(--bg)}
@@ -147,8 +150,8 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
         <span><span class="dot" style="background:rgba(31,95,174,.18);border-radius:2px"></span>What the camera sees</span>
       </div>
       <div class="tools" aria-label="Drawing tools">
-        <button class="tool" id="tPen" aria-pressed="false">Pen</button>
-        <button class="tool" id="tArrow" aria-pressed="false">Arrow</button>
+        <button class="tool" id="tPen" aria-pressed="false" title="Right-click to pick a color">Pen<span class="pensw"></span></button>
+        <button class="tool" id="tArrow" aria-pressed="false" title="Right-click to pick a color">Arrow<span class="pensw"></span></button>
         <button class="tool" id="tW" aria-pressed="false">+ White dot</button>
         <button class="tool" id="tB" aria-pressed="false">+ Blue dot</button>
         <button class="tool" id="tP" aria-pressed="false">+ Puck</button>
@@ -363,7 +366,7 @@ function draw(){
     else{ctx.arc(a[0],a[1],Math.max(7*R.k,2.2*X.sc),0,7); ctx.fillStyle=teamColor(d.c); ctx.fill(); ctx.lineWidth=2*R.k; ctx.strokeStyle=d.c==='w'?css('--usring'):'rgba(255,255,255,.9)'; ctx.stroke();
       ctx.lineWidth=2*R.k; ctx.strokeStyle=css('--pen'); ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(7*R.k,2.2*X.sc)+3*R.k,0,7); ctx.stroke()}}
   const all=cur?drawings.concat([cur]):drawings;
-  for(const d of all){ ctx.strokeStyle=css('--pen'); ctx.fillStyle=css('--pen'); ctx.lineWidth=3*R.k; ctx.lineCap='round'; ctx.lineJoin='round';
+  for(const d of all){ ctx.strokeStyle=d.c||css('--pen'); ctx.fillStyle=d.c||css('--pen'); ctx.lineWidth=3*R.k; ctx.lineCap='round'; ctx.lineJoin='round';
     const pts=d.pts.map(p=>X.f(p[0],p[1])); if(pts.length<2) continue;
     if(d.kind==='pen'){ctx.beginPath(); pts.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p)); ctx.stroke()}
     else {const a=pts[0], b=pts[pts.length-1]; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
@@ -425,13 +428,23 @@ function showMenu(e,id){
     catch(_){document.getElementById('count').textContent='Could not save that fix. Try again.'}});
 }
 document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target)&&e.target!==rcan) hideMenu()});
-rcan.addEventListener('contextmenu',e=>{const p=rinkPt(e), d=nearest(placed.map(q=>[q.x,q.y,q]),p,3); if(d){e.preventDefault(); placed=placed.filter(q=>q!==d[2]); draw()}});
+rcan.addEventListener('contextmenu',e=>{const p=rinkPt(e), d=nearest(placed.map(q=>[q.x,q.y,q]),p,3); if(d){e.preventDefault(); placed=placed.filter(q=>q!==d[2]); draw(); return}
+  if(tool==='pen'||tool==='arrow'){e.preventDefault(); showPenMenu(e)}});
+/* pen color: right-click Pen, Arrow, or the rink while drawing */
+const PENS=[['#f2b705','Yellow'],['#1f5fd6','Blue'],['#d62828','Red']];
+let PENC=PENS[0][0]; try{const v=localStorage.getItem('penColor'); if(PENS.some(q=>q[0]===v)) PENC=v}catch(_){}
+function paintSw(){document.querySelectorAll('.pensw').forEach(el=>el.style.background=PENC)} paintSw();
+function showPenMenu(e){
+  menu.innerHTML='<div class="fm-h">Pen color</div>'+PENS.map(([c,l])=>`<button class="pc" data-c="${c}"><i style="background:${c}"></i>${l}${c===PENC?' ✓':''}</button>`).join('');
+  menu.style.left=Math.min(e.clientX+8, innerWidth-170)+'px'; menu.style.top=(e.clientY+8+scrollY)+'px'; menu.hidden=false;
+  menu.querySelectorAll('button').forEach(b=>b.onclick=()=>{PENC=b.dataset.c; try{localStorage.setItem('penColor',PENC)}catch(_){} paintSw(); hideMenu()})}
+['tPen','tArrow'].forEach(id=>document.getElementById(id).addEventListener('contextmenu',e=>{e.preventDefault(); if(tool!==TOOLS[id]) setTool(TOOLS[id]); showPenMenu(e)}));
 function rinkPt(e){const r=rcan.getBoundingClientRect(),k=window.devicePixelRatio||1; const s=rinkShapes(STD), X=rinkXf(rcan.width,rcan.height,s); return X.inv((e.clientX-r.left)*k,(e.clientY-r.top)*k)}
 rcan.addEventListener('pointerdown',e=>{if(e.button!==0)return; const p=rinkPt(e); hideMenu();
   const pd=nearest(placed.map(q=>[q.x,q.y,q]),p,3);
   if(pd&&tool!=='pen'&&tool!=='arrow'){vid.pause(); dragging=pd[2]; rcan.setPointerCapture(e.pointerId); return}
   if(tool==='w'||tool==='b'||tool==='p'){vid.pause(); const d={x:p[0],y:p[1],c:tool}; placed.push(d); dragging=d; rcan.setPointerCapture(e.pointerId); draw(); return}
-  if(tool){vid.pause(); rcan.setPointerCapture(e.pointerId); cur={kind:tool,pts:[p]}; draw(); return}
+  if(tool){vid.pause(); rcan.setPointerCapture(e.pointerId); cur={kind:tool,pts:[p],c:PENC}; draw(); return}
   const hit=nearest(SHOWN.map(q=>[q[1],q[2],q[0]]),p,4); if(hit){vid.pause(); showMenu(e,hit[2])}});
 rcan.addEventListener('pointermove',e=>{const p=rinkPt(e);
   if(!tool&&!dragging&&!cur){const h=nearest(SHOWN.map(q=>[q[1],q[2],q[0]]),p,4), id=h?h[2]:null; if(id!==HOV){HOV=id; draw()}}
