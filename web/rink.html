@@ -419,7 +419,9 @@ function showMenu(e,id){
   menu.innerHTML='<div class="fm-h">This dot is</div>'+[['w','White'],['b','Blue'],['r','Referee'],['x','Not a player']].map(([k,l])=>`<button data-k="${k}">${l}</button>`).join('');
   menu.style.left=Math.min(e.clientX+8, innerWidth-170)+'px'; menu.style.top=(e.clientY+8+scrollY)+'px'; menu.hidden=false;
   menu.querySelectorAll('button').forEach(b=>b.onclick=async()=>{const k=b.dataset.k; DOTFIX[id]=k; hideMenu(); draw();
-    try{const r=await fetch(`/api/games/${GAME}/rink/teamfix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dot:+id,team:k})}); if(!r.ok) throw 0}
+    try{const r=await fetch(`/api/games/${GAME}/rink/teamfix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dot:+id,team:k,built:META&&META.built})});
+      if(r.status===409){delete DOTFIX[id]; const t=vid.currentTime; await loadGame(GAME); vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true}); document.getElementById('count').textContent='The rink was rebuilt since this page loaded, so that fix was not saved. Dots are refreshed now. Please click it again.'; return}
+      if(!r.ok) throw 0}
     catch(_){document.getElementById('count').textContent='Could not save that fix. Try again.'}});
 }
 document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target)&&e.target!==rcan) hideMenu()});

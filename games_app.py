@@ -719,14 +719,21 @@ def web():
             raise HTTPException(400)
         rd = game_dir(game_id) / "rink"
         rj = lambda n: json.loads(rink_read(game_id, n) or b"{}")
+        # dot numbers change with every rebuild: a click from a page showing an older build would land on
+        # a different kid, so refuse it and let the page reload the current dots
+        built = rj("meta.json").get("built")
+        if body.get("built") is None or built is None or abs(float(body["built"]) - float(built)) > 1e-3:
+            return JSONResponse({"ok": False, "stale": True}, status_code=409)
         dotfix, trackfix, dots = rj("dot_fix.json"), rj("team_fix.json"), rj("dots.json")
+        if dotfix.get("_built") != built:
+            dotfix = {"_built": built}
         dotfix[dot] = team
         for k in dots.get(dot, []):
             trackfix[k] = team
         (rd / "dot_fix.json").write_text(json.dumps(dotfix))
         (rd / "team_fix.json").write_text(json.dumps(trackfix))
         vol.commit()
-        return {"ok": True, "fixed": len(dotfix)}
+        return {"ok": True, "fixed": len(dotfix) - 1}
 
     @api.post("/api/games/{game_id}/rink/relearn")
     def rink_relearn(game_id: str, req: Request):
@@ -740,7 +747,10 @@ def web():
     @api.get("/api/games/{game_id}/rink/dotfix")
     def rink_dotfix(game_id: str, req: Request):
         check(req)
-        return JSONResponse(json.loads(rink_read(game_id, "dot_fix.json") or b"{}"), headers={"Cache-Control": "no-store"})
+        fx = json.loads(rink_read(game_id, "dot_fix.json") or b"{}")
+        built = json.loads(rink_read(game_id, "meta.json") or b"{}").get("built")
+        fx = {k: v for k, v in fx.items() if k != "_built"} if fx.get("_built") == built else {}   # older build's dot numbers
+        return JSONResponse(fx, headers={"Cache-Control": "no-store"})
 
     @api.get("/api/games/{game_id}/rink/{name}")
     def rink_data(game_id: str, name: str, req: Request):
