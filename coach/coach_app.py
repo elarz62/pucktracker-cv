@@ -1,0 +1,151 @@
+"""Update button for the coaching page: relearn colors, rebuild dots, rerun the finders, merge with graded moments.
+
+Deploy: modal deploy coach/coach_app.py. The games app spawns update(game_id) and the page polls coach/update.json.
+Per game settings live at /data/games/<id>/coach/config.json: {"ours": "b", "breaks": [s, s], "p1_sign": 1}."""
+import json, pathlib, sys, time
+import modal
+
+app = modal.App("pucktracker-coach")
+vol = modal.Volume.from_name("pucktracker-videos")
+DATA = pathlib.Path("/data")
+image = (modal.Image.debian_slim(python_version="3.11").apt_install("fonts-dejavu-core")
+         .pip_install("numpy==2.1.3", "pandas==2.2.3", "matplotlib==3.9.2", "pillow==11.0.0")
+         .add_local_file(pathlib.Path(__file__).parent / "finders.py", "/root/finders.py"))
+
+KINDS = ("bunch", "net", "width", "high")   # the rush finders (gap, backcheck) stay off: not trustworthy yet
+LABEL = {"bunch": "Bunching", "net": "Net front", "width": "Width", "high": "Nobody high"}
+NEW_MAX = 6
+SPACING = 20.0   # seconds between moments
+
+
+def zone(a):
+    return "Our zone" if a < -25 else ("Their zone" if a > 25 else "Neutral zone")
+
+
+def text(kind, e, period):
+    i, d = e["info"], max(1, round(e["dur"]))
+    if kind == "bunch":
+        return dict(title=f"{i['n']} of ours inside 15 ft",
+                    saw=f"{zone(i['at'][0])}, period {period}. For about {d} seconds {i['n']} of our skaters stay within about 15 ft of each other, with their players close by.",
+                    why="Only one or two players can win a puck battle. The rest in the pile can't take a pass, and the far side is left open.",
+                    cue="Two on the puck at most. Everyone else gets open or gets back.")
+    if kind == "net":
+        return dict(title="Nobody of ours at our net front",
+                    saw=f"Our zone, period {period}. For about {d} seconds their players are deep in our zone and none of ours is in the slot. Our closest skater is about {i['nearest_to_slot_ft']} ft from it.",
+                    why="Players at our net are there for rebounds and tips. If no one ties up their sticks, any shot becomes a second chance.",
+                    cue="Low defenseman owns the net front: find a stick, then the puck.")
+    if kind == "width":
+        return dict(title=f"{i['n']} of ours skating up one lane",
+                    saw=f"{zone(i.get('at', 0))}, period {period}. {i['n']} of our players move up ice inside a {i['lane_ft']} ft wide lane for about {d} seconds.",
+                    why="Attacking in one lane lets one defender cover everyone. Width stretches their defense and opens the middle.",
+                    cue="Fill three lanes: wide, middle, wide.")
+    return dict(title="Nobody high in their zone",
+                saw=f"Their zone, period {period}. For about {d} seconds none of our skaters is between their blue line and the top of the circles.",
+                why="Without a high forward, a cleared puck turns into their rush and our defense is outnumbered.",
+                cue="One forward stays high: top of the circles is home.")
+
+
+def snapshot(path, minute, t, kind, e, g):
+    from PIL import Image, ImageDraw, ImageFont
+    S = 5
+    W, H = 200 * S + 40, 85 * S + 40
+    P = lambda x, y: (20 + (x + 100) * S, 20 + (42.5 - y) * S)
+    F = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 16)
+    im = Image.new("RGB", (W, H), (238, 243, 247))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([P(-100, 42.5), P(100, -42.5)], radius=28 * S, outline=(150, 160, 170), width=3, fill=(246, 249, 252))
+    for x, c, w in ((0, (214, 40, 40), 4), (25, (31, 95, 214), 4), (-25, (31, 95, 214), 4), (89, (214, 40, 40), 2), (-89, (214, 40, 40), 2)):
+        d.line([P(x, 40), P(x, -40)], fill=c, width=w)
+    for cx in (-69, 69):
+        for cy in (-22, 22):
+            d.ellipse([P(cx - 15, cy + 15), P(cx + 15, cy - 15)], outline=(214, 40, 40), width=2)
+    d.ellipse([P(-15, 15), P(15, -15)], outline=(31, 95, 214), width=2)
+    gx = 89 * g
+    d.text((P(gx, 0)[0] - (70 if g > 0 else -10), P(0, -42.5)[1] + 4), "OUR NET", fill=(31, 95, 214), font=F)
+    d.rectangle([P(gx - (4 if g > 0 else 0), 3), P(gx + (0 if g > 0 else 4), -3)], fill=(31, 95, 214))
+    hl = (242, 183, 5)
+    if kind == "bunch":
+        a, y = e["info"]["at"]
+        x = -a * g
+        d.ellipse([P(x - 15, y + 15), P(x + 15, y - 15)], outline=hl, width=5)
+    elif kind == "net":
+        x0, x1 = sorted([60 * g, 89 * g])
+        d.rectangle([P(x0, 12), P(x1, -12)], outline=hl, width=5)
+    elif kind == "high":
+        x0, x1 = sorted([-20 * g, -48 * g])
+        d.rectangle([P(x0, 40), P(x1, -40)], outline=hl, width=5)
+    fr = min(minute["frames"], key=lambda f: abs(f[0] - t))
+    for p in fr[1]:
+        if p[4]:
+            continue
+        x, y = P(p[1], p[2])
+        col = {"w": (255, 255, 255), "b": (47, 111, 224), "r": (31, 157, 85)}.get(p[3], (150, 150, 150))
+        d.ellipse([x - 9, y - 9, x + 9, y + 9], fill=col, outline=(23, 32, 42), width=2)
+    im.save(path)
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=2, memory=8192, timeout=30 * 60)
+def update(game_id: str, relearn: bool = True) -> dict:
+    sys.path.insert(0, "/root")
+    import numpy as np
+    from finders import load_rows, find, sureness, goal_sign_fn, period_of
+    cd = DATA / "games" / game_id / "coach"
+    rd = DATA / "games" / game_id / "rink"
+    st = lambda **k: ((cd / "update.json").write_text(json.dumps({"at": time.time(), **k})), vol.commit())
+    try:
+        vol.reload()
+        cfg = json.loads((cd / "config.json").read_text())
+        if relearn:
+            st(state="running", step="Relearning colors and rebuilding dots")
+            modal.Function.from_name("pucktracker-rink", "build").remote(game_id, only_produce=True)
+            vol.reload()
+        st(state="running", step="Looking for moments")
+        files = sorted(rd.glob("[0-9]*.json"), key=lambda p: int(p.stem))
+        minutes = {int(p.stem): json.loads(p.read_text()) for p in files}
+        df, cams = load_rows(minutes.values())
+        team = df.groupby("dot").team.agg(lambda s: s.mode()[0]).to_dict()
+        rj = lambda n, dflt: json.loads((rd / n).read_text()) if (rd / n).exists() else dflt
+        conf = sureness(rj("dots.json", {}), rj("torso.json", {}), rj("team_fix.json", {}), team)
+        eps, faceoffs = find(df, cams, conf, cfg, cfg.get("ours", "b"))
+        sign = goal_sign_fn(cfg)
+
+        M = json.loads((cd / "moments.json").read_text())
+        grades = json.loads((cd / "grades.json").read_text()) if (cd / "grades.json").exists() else {}
+        (cd / "moments_before_update.json").write_text(json.dumps(M))
+        inv = {v: k for k, v in LABEL.items()}
+
+        def found(m):
+            k = inv.get(m["kind"])
+            return any(e["t0"] < m["end"] and e["t1"] > m["start"] for e in eps.get(k, []))
+        keep, dropped = [], 0
+        for m in M["moments"]:
+            m["still_found"] = found(m)
+            if str(m["id"]) in grades or m["still_found"]:
+                keep.append(m)
+            else:
+                dropped += 1
+        cands = sorted(((k, e) for k in KINDS for e in eps.get(k, [])), key=lambda z: -z[1]["sev"] * z[1]["dur"])
+        nid = max([m["id"] for m in M["moments"]] + [-1]) + 1
+        added = []
+        for k, e in cands:
+            if len(added) >= NEW_MAX:
+                break
+            t = round((e["t0"] + e["t1"]) / 2, 1)
+            if any(abs(t - m["t"]) < SPACING for m in keep + added):
+                continue
+            per = period_of(t, cfg)
+            m = dict(id=nid, kind=LABEL[k], t=t, start=round(e["t0"] - 4, 1), end=round(e["t1"] + 3, 1), period=per,
+                     img=f"{nid}.png", auto=True, still_found=True, **text(k, e, per))
+            snapshot(cd / f"{nid}.png", minutes[int(t // 60)], t, k, e, float(sign(np.array([t]))[0]))
+            added.append(m)
+            nid += 1
+        M["moments"] = sorted(keep + added, key=lambda m: m["t"])
+        M["updated"] = time.time()
+        (cd / "moments.json").write_text(json.dumps(M, indent=1))
+        res = dict(added=len(added), dropped=dropped, kept=len(keep), faceoffs=len(faceoffs),
+                   no_longer_found=[m["id"] for m in keep if not m["still_found"]])
+        st(state="done", **res)
+        return res
+    except Exception as ex:   # the page shows this
+        st(state="error", error=f"{type(ex).__name__}: {ex}"[:300])
+        raise

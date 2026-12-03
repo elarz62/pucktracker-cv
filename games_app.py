@@ -809,6 +809,26 @@ def web():
             raise HTTPException(404)
         return Response(b, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
+    @api.post("/api/games/{game_id}/coach/update")
+    def coach_update(game_id: str, req: Request):
+        """Relearn colors, rebuild dots and rerun the finders (coach/coach_app.py); graded moments are kept."""
+        check(req)
+        if game_id not in game_ids() or coach_read(game_id, "config.json") is None:
+            raise HTTPException(404, "This game has no coaching setup yet.")
+        s = json.loads(coach_read(game_id, "update.json") or b"{}")
+        if s.get("state") == "running" and time.time() - s.get("at", 0) < 15 * 60:
+            return {"ok": True, "already": True}
+        d = game_dir(game_id) / "coach"
+        (d / "update.json").write_text(json.dumps({"state": "running", "step": "Starting", "at": time.time()}))
+        vol.commit()
+        modal.Function.from_name("pucktracker-coach", "update").spawn(game_id)
+        return {"ok": True}
+
+    @api.get("/api/games/{game_id}/coach/update")
+    def coach_update_status(game_id: str, req: Request):
+        check(req)
+        return JSONResponse(json.loads(coach_read(game_id, "update.json") or b"{}"), headers={"Cache-Control": "no-store"})
+
     @api.post("/api/games/{game_id}/coach/grade")
     async def coach_grade(game_id: str, req: Request):
         """Body {"id": 3, "grade": "useful"|"not_useful"|"wrong", "note": "..."}: Eric's call on one moment."""
