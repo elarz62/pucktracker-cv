@@ -698,6 +698,36 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
                 continue
             segs.append({"team": team.get((i, tid), "w"), "t": gq.mt.values, "X": X, "Y": Y, "key": f"{i}:{tid}",
                          "B": gq[["x1", "y1", "x2", "y2"]].values.round().astype(int)})
+    # goalies (Eric 2026-12-03: our goalie kept coming up white, and fixing one piece of track left the next one
+    # wrong). A track that stays in a crease is that net's goalie; its color is the majority color of everyone
+    # seen in that crease within 2.5 minutes, compared with the other crease (hand fixes count 5x). Hand fixes on the goalie itself still win.
+    crease = []   # (time, end, team, weight) per crease row, from every track
+    gsegs = []
+    for k_, s_ in enumerate(segs):
+        inc = (np.abs(s_["X"]) > g - 7) & (np.abs(s_["Y"]) < 9)
+        if s_["team"] in ("w", "b") and inc.any():
+            w_ = 5.0 if s_["key"] in fixes else 1.0
+            for t_, x_ in zip(s_["t"][inc][::3], s_["X"][inc][::3]):
+                crease.append((t_, np.sign(x_), s_["team"], w_))
+        if inc.mean() >= 0.7 and s_["t"][-1] - s_["t"][0] >= 1.0 and s_["key"] not in fixes:
+            gsegs.append(k_)
+    n_goalie = 0
+    if crease:
+        C_ = np.array([(c[0], c[1], 1.0 if c[2] == "b" else 0.0, c[3]) for c in crease])
+        for k_ in gsegs:
+            s_ = segs[k_]
+            tm_, end_ = float(np.median(s_["t"])), np.sign(np.median(s_["X"]))
+            near_ = np.abs(C_[:, 0] - tm_) < 150
+            m_, o_ = near_ & (C_[:, 1] == end_), near_ & (C_[:, 1] == -end_)
+            if C_[m_, 3].sum() < 20 or C_[o_, 3].sum() < 20:
+                continue
+            # compare the two ends: the crease that is bluer than the other one holds the blue goalie
+            fb = (C_[m_, 2] * C_[m_, 3]).sum() / C_[m_, 3].sum()
+            fo = (C_[o_, 2] * C_[o_, 3]).sum() / C_[o_, 3].sum()
+            want = "b" if fb - fo >= 0.1 else ("w" if fo - fb >= 0.1 else None)
+            if want and want != s_["team"]:
+                s_["team"] = want
+                n_goalie += 1
     # link short dropouts: a dot that disappears continues if a same-color detection shows up near where it was heading
     segs.sort(key=lambda s: s["t"][0])
     ends = []
@@ -877,7 +907,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     src = [s for r in res for s in r["src"]]
     return {"camera_samples": len(cam), "good_pct": round(100 * float(cam_good.mean()), 1),
             "anchor_pct": round(100 * src.count("anchor") / max(len(src), 1), 1), "segments": len(segs),
-            "links": len(nxt), "dots": did, "learn": learn, "dup_pairs": len(dup_pairs), "dup_rows_dropped": n_dup_rows, "fragment_rows_dropped": n_frag_rows, "teams": {t: list(team.values()).count(t) for t in "wbr"},
+            "links": len(nxt), "dots": did, "learn": learn, "dup_pairs": len(dup_pairs), "dup_rows_dropped": n_dup_rows, "fragment_rows_dropped": n_frag_rows, "goalie_recolored": n_goalie, "teams": {t: list(team.values()).count(t) for t in "wbr"},
             "bad_minutes": [int(m) for m in range(nmin) if ((cam_t >= m * 60) & (cam_t < (m + 1) * 60)).any()
                             and cam_good[(cam_t >= m * 60) & (cam_t < (m + 1) * 60)].mean() < 0.8]}
 
