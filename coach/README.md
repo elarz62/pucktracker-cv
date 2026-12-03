@@ -12,3 +12,9 @@ Pilot result: about 30 candidates, 10 held up on video (bunching, net front, wid
 did not produce trustworthy moments: rushes are fast, far-side colors are often wrong, and the camera lags on pans.
 Moments, rink snapshots and Eric's grades live at /data/games/<id>/coach/ (moments.json, <n>.png, grades.json);
 the page is /coach on the games app.
+
+Dec 3 update (Eric's grades: 5 useful, 4 wrong, all 4 were line changes or faceoffs): faceoffs are found as 7+ skaters
+standing within 25 ft of a faceoff spot for 2 s. A moment is skipped when it overlaps a faceoff, or when the next faceoff
+comes within 20 s with no fast skating in between (the line change before the drop), unless a faceoff ended in the last
+15 s (puck just dropped, play live). Each team's player closest to its own net (within 18 ft) is treated as the goalie
+and left out of counts. On Nov 29 this removed all 4 wrong reads and kept all 5 useful ones (28 faceoffs found).

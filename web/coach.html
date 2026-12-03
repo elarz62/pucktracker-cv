@@ -74,7 +74,7 @@ function play(m){
   if(vid.readyState>=1) go(); else vid.addEventListener('loadedmetadata',go,{once:true});
   if(matchMedia('(max-width:900px)').matches) vid.scrollIntoView({behavior:'smooth',block:'start'});
 }
-function tally(){const g=DATA.grades||{}, n=Object.keys(g).length, c=k=>Object.values(g).filter(x=>x.grade===k).length;
+function tally(){const ids=new Set(DATA.moments.map(m=>String(m.id))), g=Object.fromEntries(Object.entries(DATA.grades||{}).filter(([k])=>ids.has(k))), n=Object.keys(g).length, c=k=>Object.values(g).filter(x=>x.grade===k).length;
   document.getElementById('tally').textContent=`Graded ${n} of ${DATA.moments.length}: ${c('useful')} useful, ${c('not_useful')} not useful, ${c('wrong')} wrong read`}
 async function grade(m,g,note,el){
   const cur=(DATA.grades||{})[m.id]; const val=(cur&&cur.grade===g&&note===undefined)?null:g;

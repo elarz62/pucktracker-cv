@@ -36,8 +36,57 @@ df['va'] = df.groupby('dot').a.diff() / df.groupby('dot').t.diff()
 df['vy'] = df.groupby('dot').y.diff() / df.groupby('dot').t.diff()
 df[['va', 'vy']] = df.groupby('dot')[['va', 'vy']].transform(lambda s: s.rolling(3, min_periods=1, center=True).mean())
 df['sp'] = np.hypot(df.va, df.vy)
-# goalies: drop dots sitting in either crease (|y|<8, |a|>80)
-df = df[~((df.a.abs() > 80) & (df.y.abs() < 8))]
+# goalies: drop dots sitting in either crease, and whole dots that live there (a goalie roams a few
+# feet out of the crease and would otherwise count as a skater, Eric 2026-12-03)
+med = df.groupby('dot')[['x', 'y']].median()
+goalie_dots = set(med[(med.x.abs() > 78) & (med.y.abs() < 10)].index)
+df = df[~((df.a.abs() > 80) & (df.y.abs() < 8)) & ~df['dot'].isin(goalie_dots)]
+# and per frame, each team's player closest to its own net (within 18 ft of the goal mouth) is its goalie:
+# goalies come out to play the puck and depth near the end boards is the least accurate part of the map
+own = np.where(df.team == OURS, -89.0, 89.0)
+df['dnet'] = np.hypot(df.a - own, df.y)
+cl = df[df.dnet < 18].sort_values('dnet').drop_duplicates(['q', 'team']).index
+df = df.drop(cl)
+
+# stoppages (Eric 2026-12-03: line changes during a stoppage read as breakouts and zone entries).
+# A faceoff is 7+ skaters standing within 25 ft of a faceoff spot for 2 s. A moment is a stoppage when it
+# overlaps a faceoff, or when the next faceoff comes within 20 s with no fast skating in between, unless a
+# faceoff just ended (within 15 s before it): then the puck was just dropped and play is live.
+SPOTS = [(0, 0)] + [(sx * 20, sy * 22) for sx in (-1, 1) for sy in (-1, 1)] + [(sx * 69, sy * 22) for sx in (-1, 1) for sy in (-1, 1)]
+ser = []
+for q, F in df[df.held == 0].groupby('q'):
+    P = F[['x', 'y']].values
+    sp = F.sp.values
+    fo = max(int(((np.hypot(P[:, 0] - sx, P[:, 1] - sy) < 25) & (sp < 3)).sum()) for sx, sy in SPOTS)
+    ser.append((q * STEP, fo, np.nanmedian(sp) if len(sp) else 0, np.nanpercentile(sp, 90) if np.isfinite(sp).any() else 0))
+ser = pd.DataFrame(ser, columns=['t', 'fo', 'med', 'p90']).set_index('t')
+r2 = ser.rolling(8, min_periods=4)   # 2 s windows
+is_fo = ((r2.fo.min() >= 7) & (r2.med.mean() < 3)).values
+P90 = r2.p90.mean()
+ts = ser.index.values
+FACEOFFS = []
+fo_t = ts[is_fo]
+i = 0
+while i < len(fo_t):
+    j = i
+    while j + 1 < len(fo_t) and fo_t[j + 1] - fo_t[j] < 3:
+        j += 1
+    FACEOFFS.append((round(float(fo_t[i]) - 2, 2), round(float(fo_t[j]) + 0.5, 2)))
+    i = j + 1
+json.dump(FACEOFFS, open('faceoffs.json', 'w'))
+
+
+def stopped(t0, t1):
+    if any(a < t1 and b > t0 for a, b in FACEOFFS):
+        return True
+    prev = [b for a, b in FACEOFFS if b <= t0]
+    if prev and t0 - prev[-1] < 15:
+        return False
+    nxt = [a for a, b in FACEOFFS if a >= t1]
+    if not nxt or nxt[0] - t1 > 20:
+        return False
+    between = P90[(P90.index >= t1) & (P90.index <= nxt[0])]
+    return not (between >= 14).any()
 
 
 def visible(t, pts):
@@ -125,7 +174,7 @@ def episodes(h, min_s, gap_s=1.0):
     eps = []
     for e in out:
         d = e[-1][0] - e[0][0] + STEP
-        if d >= min_s:
+        if d >= min_s and not stopped(e[0][0], e[-1][0] + STEP):
             mid = e[len(e) // 2]
             eps.append({'t0': round(e[0][0], 2), 't1': round(e[-1][0] + STEP, 2), 'dur': round(d, 1),
                         'sev': round(float(np.mean([z[1] for z in e])), 1), 'info': mid[2]})
