@@ -402,5 +402,6 @@
  "far_x": 70,
  "blue_local": true,
  "dot_y_min": -42.0,
- "near_boards_y": -42.5
+ "near_boards_y": -42.5,
+ "goal_map": 82.0
 }
