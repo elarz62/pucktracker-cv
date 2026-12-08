@@ -10,5 +10,9 @@
  "Breakaway_Ice_Center_Sarah_Duval_Arena": {
   "name": "Breakaway Ice Center Sarah Duval Arena",
   "refs": "sarah-duval"
+ },
+ "Haverhill_Valley_Forum_Gold_Rink": {
+  "name": "Haverhill Valley Forum Gold Rink",
+  "refs": "haverhill-gold"
  }
 }

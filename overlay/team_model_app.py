@@ -280,6 +280,7 @@ def train(jersey: str, train_games: list, test_games: list, epochs: int = 6, hol
 
 
 LOPSIDED = 0.7      # a model that calls more than this share of a game's players "ours" doesn't know the opponent
+OVERCALL = 0.08     # ...or calls this much more of the game "ours" than the jersey colors do
 COLOR_W = 0.7       # then the per-game jersey color split gets this weight (Haverhill 2026-12-05: 30/40 -> 37/40)
 
 
@@ -295,8 +296,8 @@ def color_guard(ids, X, pred, classes, jersey):
     io, it = classes.index("ours"), classes.index("them")
     players = [k for k, p in pred.items() if int(np.argmax(p)) in (io, it)]
     share = float(np.mean([pred[k][io] > pred[k][it] for k in players])) if players else 0.0
-    info = {"players": len(players), "ours_share": round(share, 3), "lopsided": share > LOPSIDED}
-    if not info["lopsided"] or len(players) < 10:
+    info = {"players": len(players), "ours_share": round(share, 3), "lopsided": False}
+    if len(players) < 10:
         return pred, info
     keep = np.isin(ids, players)
 
@@ -321,6 +322,14 @@ def color_guard(ids, X, pred, classes, jersey):
         if l != odd:
             votes.setdefault(str(k), []).append(int(l == oc))
     info["odd_group_share"] = round(float(sizes.min()), 3) if odd is not None else None
+    # The full Dec 5 game called 69.8% ours, just under the line, while its jersey colors said 58%. A model that
+    # calls clearly more players ours than the colors do is folding the new opponent into us (Dec 5 +0.12,
+    # Haverhill clip +0.22; known games Sep 19 +0.02, Sep 26 -0.14, Nov 29 -0.25).
+    color_share = float(np.mean([np.mean(votes[k]) >= 0.5 for k in players if k in votes]))
+    info["color_ours_share"] = round(color_share, 3)
+    info["lopsided"] = share > LOPSIDED or share - color_share > OVERCALL
+    if not info["lopsided"]:
+        return pred, info
     out = dict(pred)
     for k in players:
         if k not in votes:   # all of its crops were in the odd group: keep the model's call (the rink build's crease rule colors goalies)
