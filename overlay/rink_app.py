@@ -703,14 +703,17 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     # seen in that crease within 2.5 minutes, compared with the other crease (hand fixes count 5x). Hand fixes on the goalie itself still win.
     crease = []   # (time, end, team, weight) per crease row, from every track
     gsegs = []
+    goalie_keys = set()
     for k_, s_ in enumerate(segs):
         inc = (np.abs(s_["X"]) > g - 7) & (np.abs(s_["Y"]) < 9)
         if s_["team"] in ("w", "b") and inc.any():
             w_ = 5.0 if s_["key"] in fixes else 1.0
             for t_, x_ in zip(s_["t"][inc][::3], s_["X"][inc][::3]):
                 crease.append((t_, np.sign(x_), s_["team"], w_))
-        if inc.mean() >= 0.7 and s_["t"][-1] - s_["t"][0] >= 1.0 and s_["key"] not in fixes:
-            gsegs.append(k_)
+        if inc.mean() >= 0.7 and s_["t"][-1] - s_["t"][0] >= 1.0:
+            goalie_keys.add(s_["key"])   # drawn with a G on the page, fixed or not
+            if s_["key"] not in fixes:
+                gsegs.append(k_)
     n_goalie = 0
     if crease:
         C_ = np.array([(c[0], c[1], 1.0 if c[2] == "b" else 0.0, c[3]) for c in crease])
@@ -869,6 +872,15 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     for k, s_ in enumerate(segs):
         if dot[k] in keep_dot:
             dots_tracks.setdefault(str(dot[k]), []).append(s_["key"])
+    # goalie dots: most of the dot's time is spent on track pieces that live in a crease
+    gtime = {}
+    for k, s_ in enumerate(segs):
+        if dot[k] in keep_dot:
+            d_ = s_["t"][-1] - s_["t"][0]
+            a_ = gtime.setdefault(dot[k], [0.0, 0.0])
+            a_[0] += d_
+            a_[1] += d_ if s_["key"] in goalie_keys else 0.0
+    goalie_dots = sorted(int(d_) for d_, (tot, gl) in gtime.items() if tot > 0 and gl / tot >= 0.5)
     (out / "dots.json").write_text(json.dumps(dots_tracks))
     (out / "capped.json").write_text(json.dumps(capped))
     (out / "dot_fix.json").unlink(missing_ok=True)  # page fixes are now baked in through team_fix.json
@@ -900,14 +912,14 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             else:
                 fp.append([])
         (out / f"{m}.json").write_text(json.dumps({"frames": fr, "cam_t": ts, "H": Hs, "foot": fp, "good": gd}, separators=(",", ":")))
-    meta = {"game": game_id, "duration": duration, "minutes": nmin, "k1": k1[0], "k2": k1[1],
+    meta = {"game": game_id, "goalies": goalie_dots, "duration": duration, "minutes": nmin, "k1": k1[0], "k2": k1[1],
             "dims": {"W": W, "blue": b, "doty": dy, "goal": g},
             "near_y": cfg.get("near_boards_y"), "dot_y_min": cfg.get("dot_y_min", -W - 1.5), "link_s": link_s, "hold_end_s": hold_end_s, "built": __import__("time").time()}
     (out / "meta.json").write_text(json.dumps(meta))
     src = [s for r in res for s in r["src"]]
     return {"camera_samples": len(cam), "good_pct": round(100 * float(cam_good.mean()), 1),
             "anchor_pct": round(100 * src.count("anchor") / max(len(src), 1), 1), "segments": len(segs),
-            "links": len(nxt), "dots": did, "learn": learn, "dup_pairs": len(dup_pairs), "dup_rows_dropped": n_dup_rows, "fragment_rows_dropped": n_frag_rows, "goalie_recolored": n_goalie, "teams": {t: list(team.values()).count(t) for t in "wbr"},
+            "links": len(nxt), "dots": did, "learn": learn, "dup_pairs": len(dup_pairs), "dup_rows_dropped": n_dup_rows, "fragment_rows_dropped": n_frag_rows, "goalie_recolored": n_goalie, "goalie_dots": len(goalie_dots), "teams": {t: list(team.values()).count(t) for t in "wbr"},
             "bad_minutes": [int(m) for m in range(nmin) if ((cam_t >= m * 60) & (cam_t < (m + 1) * 60)).any()
                             and cam_good[(cam_t >= m * 60) & (cam_t < (m + 1) * 60)].mean() < 0.8]}
 

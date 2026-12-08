@@ -306,13 +306,25 @@ def color_guard(ids, X, pred, classes, jersey):
         col = (s > 70) & (v > 60)
         return np.r_[((s < 50) & (v > 150)).mean(), (v < 80).mean(), np.histogram(h[col], bins=6, range=(0, 180))[0] / len(v)]
     F = np.array([feat(im) for im in X[keep]])
-    km = KMeans(2, n_init=10, random_state=0).fit(F)
-    oc = int(np.argmax(km.cluster_centers_[:, 0 if jersey == "white" else 1]))
+    # Three groups first: a goalie in a third jersey color (Nov 29's teal goalie) or refs the model missed form a
+    # small group of their own and sit out the vote, so they can't drag either team's color. If no group is
+    # small, it is just two jerseys.
+    km = KMeans(3, n_init=10, random_state=0).fit(F)
+    sizes = np.bincount(km.labels_, minlength=3) / len(F)
+    odd = int(np.argmin(sizes)) if sizes.min() < 0.15 else None
+    if odd is None:
+        km = KMeans(2, n_init=10, random_state=0).fit(F)
+    main = [c for c in range(len(km.cluster_centers_)) if c != odd]
+    oc = max(main, key=lambda c: km.cluster_centers_[c, 0 if jersey == "white" else 1])
     votes = {}
     for k, l in zip(ids[keep], km.labels_):
-        votes.setdefault(str(k), []).append(int(l == oc))
+        if l != odd:
+            votes.setdefault(str(k), []).append(int(l == oc))
+    info["odd_group_share"] = round(float(sizes.min()), 3) if odd is not None else None
     out = dict(pred)
     for k in players:
+        if k not in votes:   # all of its crops were in the odd group: keep the model's call (the rink build's crease rule colors goalies)
+            continue
         p = list(pred[k])
         team = p[io] + p[it]
         pm = p[io] / max(team, 1e-9)
