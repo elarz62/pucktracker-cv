@@ -279,6 +279,50 @@ def train(jersey: str, train_games: list, test_games: list, epochs: int = 6, hol
     return report
 
 
+LOPSIDED = 0.7      # a model that calls more than this share of a game's players "ours" doesn't know the opponent
+COLOR_W = 0.7       # then the per-game jersey color split gets this weight (Haverhill 2026-12-05: 30/40 -> 37/40)
+
+
+def color_guard(ids, X, pred, classes, jersey):
+    """Sanity check on the model's team calls for one game. Each team has about as many skaters on the ice, so
+    the model calling most players "ours" means it has never seen this opponent's jersey (Haverhill: 86% when
+    the truth was 59%). Then the two jersey groups are found by color in this game alone (two clusters on the
+    chest: white share, dark share, hue), the group matching our jersey is ours, and that vote is mixed in.
+    Refs and not-a-player calls stay the model's. Returns (pred, info)."""
+    import cv2
+    import numpy as np
+    from sklearn.cluster import KMeans
+    io, it = classes.index("ours"), classes.index("them")
+    players = [k for k, p in pred.items() if int(np.argmax(p)) in (io, it)]
+    share = float(np.mean([pred[k][io] > pred[k][it] for k in players])) if players else 0.0
+    info = {"players": len(players), "ours_share": round(share, 3), "lopsided": share > LOPSIDED}
+    if not info["lopsided"] or len(players) < 10:
+        return pred, info
+    keep = np.isin(ids, players)
+
+    def feat(im):
+        t = im[34:84, 22:62]
+        h, s, v = cv2.cvtColor(t, cv2.COLOR_RGB2HSV).reshape(-1, 3).astype(float).T
+        col = (s > 70) & (v > 60)
+        return np.r_[((s < 50) & (v > 150)).mean(), (v < 80).mean(), np.histogram(h[col], bins=6, range=(0, 180))[0] / len(v)]
+    F = np.array([feat(im) for im in X[keep]])
+    km = KMeans(2, n_init=10, random_state=0).fit(F)
+    oc = int(np.argmax(km.cluster_centers_[:, 0 if jersey == "white" else 1]))
+    votes = {}
+    for k, l in zip(ids[keep], km.labels_):
+        votes.setdefault(str(k), []).append(int(l == oc))
+    out = dict(pred)
+    for k in players:
+        p = list(pred[k])
+        team = p[io] + p[it]
+        pm = p[io] / max(team, 1e-9)
+        mix = float(np.clip(0.5 + COLOR_W * (np.mean(votes[k]) - 0.5) + (1 - COLOR_W) * (pm - 0.5), 0, 1))
+        p[io], p[it] = round(team * mix, 4), round(team * (1 - mix), 4)
+        out[k] = p
+    info["ours_share_after"] = round(float(np.mean([out[k][io] > out[k][it] for k in players])), 3)
+    return out, info
+
+
 @app.function(image=image, gpu="L4", volumes={str(DATA): vol}, cpu=8, memory=32768, timeout=2 * 3600)
 def predict(game_id: str, jersey: str) -> dict:
     """Team calls for a new game with the saved model for this jersey (no training)."""
@@ -298,11 +342,14 @@ def predict(game_id: str, jersey: str) -> dict:
     head.load_state_dict(ck["head"])
     ids, X = load_crops(game_id)
     pred = predict_tracks(m, head, ids, X, make_prep(dev))
-    (gdir(game_id) / "rink").mkdir(parents=True, exist_ok=True)
-    (gdir(game_id) / "rink" / "team_pred.json").write_text(json.dumps({"jersey": jersey, "classes": ck["classes"], "tracks": pred}))
+    rk = gdir(game_id) / "rink"
+    rk.mkdir(parents=True, exist_ok=True)
+    (rk / "team_pred_model.json").write_text(json.dumps({"jersey": jersey, "classes": ck["classes"], "tracks": pred}))
+    pred, guard = color_guard(ids, X, pred, ck["classes"], jersey)
+    (rk / "team_pred.json").write_text(json.dumps({"jersey": jersey, "classes": ck["classes"], "tracks": pred, "guard": guard}))
     vol.commit()
     top = [ck["classes"][int(np.argmax(p))] for p in pred.values()]
-    return {"tracks": len(pred), "split": {c: top.count(c) for c in ck["classes"]}}
+    return {"tracks": len(pred), "split": {c: top.count(c) for c in ck["classes"]}, "guard": guard}
 
 
 @app.function(image=image, volumes={str(DATA): vol}, cpu=4, memory=32768, timeout=3600)

@@ -92,8 +92,14 @@ def process(game_id: str, pad: float = 15.0) -> dict:
         fn("pucktracker-teammodel", "torso").remote(game_id)
         r = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)
         # A model trained on the other jersey is no help: on Nov 29 the white model called nearly everyone "ours".
-        mark("teams", "done", f"Jersey color rules only: no {jersey}-jersey model yet. Sorting players on this game trains one."
-             if r.get("skipped") else None)
+        note = None
+        if r.get("skipped"):
+            note = f"Jersey color rules only: no {jersey}-jersey model yet. Sorting players on this game trains one."
+        elif (r.get("guard") or {}).get("lopsided"):
+            note = (f"New opponent look: the {jersey} model called {round(100 * r['guard']['ours_share'])}% of players ours, "
+                    "so jersey colors were mixed in. Sort about 50 players on the sort page and press Retrain to teach it this opponent.")
+            status["notes"].append(note)
+        mark("teams", "done", note)
 
         if game.get("refs"):
             mark("rink", "running")
@@ -154,11 +160,14 @@ def finish_rink(game_id: str) -> dict:
     jersey = "blue" if str(game.get("team_color", "white")).startswith("b") else "white"
     mark("teams", "running")
     fn("pucktracker-teammodel", "torso").remote(game_id)
-    r = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)
+    r = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)   # includes the new-opponent color check
     if r.get("skipped"):
         (d / "rink" / "team_pred.json").unlink(missing_ok=True)
-    mark("teams", "done", f"Jersey color rules only: no {jersey}-jersey model yet. Sorting players on this game trains one."
-         if r.get("skipped") else None)
+    note = f"Jersey color rules only: no {jersey}-jersey model yet. Sorting players on this game trains one." if r.get("skipped") else None
+    if (r.get("guard") or {}).get("lopsided"):
+        note = (f"New opponent look: the {jersey} model called {round(100 * r['guard']['ours_share'])}% of players ours, "
+                "so jersey colors were mixed in. Sort about 50 players on the sort page and press Retrain to teach it this opponent.")
+    mark("teams", "done", note)
     mark("rink", "running")
     stats = fn("pucktracker-rink", "build").remote(game_id)
     mark("rink", "done")
