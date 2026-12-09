@@ -715,7 +715,7 @@ def web():
         check(req)
         body = await req.json()
         dot, team = str(int(body.get("dot"))), body.get("team")
-        if game_id not in game_ids() or team not in ("w", "b", "r", "x"):
+        if game_id not in game_ids() or team not in ("w", "b", "r", "x", "ng"):
             raise HTTPException(400)
         rd = game_dir(game_id) / "rink"
         rj = lambda n: json.loads(rink_read(game_id, n) or b"{}")
@@ -727,11 +727,16 @@ def web():
         dotfix, trackfix, dots = rj("dot_fix.json"), rj("team_fix.json"), rj("dots.json")
         if dotfix.get("_built") != built:
             dotfix = {"_built": built}
-        dotfix[dot] = team
-        for k in dots.get(dot, []):
-            trackfix[k] = team
+        if team == "ng":   # "Not a goalie": stop treating this dot's tracks as a crease goalie
+            dotfix["ng:" + dot] = 1
+            gf = set(json.loads(rink_read(game_id, "goalie_fix.json") or b"[]")) | set(dots.get(dot, []))
+            (rd / "goalie_fix.json").write_text(json.dumps(sorted(gf)))
+        else:
+            dotfix[dot] = team
+            for k in dots.get(dot, []):
+                trackfix[k] = team
+            (rd / "team_fix.json").write_text(json.dumps(trackfix))
         (rd / "dot_fix.json").write_text(json.dumps(dotfix))
-        (rd / "team_fix.json").write_text(json.dumps(trackfix))
         vol.commit()
         return {"ok": True, "fixed": len(dotfix) - 1}
 

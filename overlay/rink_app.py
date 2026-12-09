@@ -704,13 +704,15 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     crease = []   # (time, end, team, weight) per crease row, from every track
     gsegs = []
     goalie_keys = set()
+    gfp = DATA / "games" / game_id / "rink" / "goalie_fix.json"
+    not_goalie = set(json.loads(gfp.read_text())) if gfp.exists() else set()   # "Not a goalie" clicks, per track
     for k_, s_ in enumerate(segs):
         inc = (np.abs(s_["X"]) > g - 7) & (np.abs(s_["Y"]) < 9)
         if s_["team"] in ("w", "b") and inc.any():
             w_ = 5.0 if s_["key"] in fixes else 1.0
             for t_, x_ in zip(s_["t"][inc][::3], s_["X"][inc][::3]):
                 crease.append((t_, np.sign(x_), s_["team"], w_))
-        if inc.mean() >= 0.7 and s_["t"][-1] - s_["t"][0] >= 1.0:
+        if inc.mean() >= 0.7 and s_["t"][-1] - s_["t"][0] >= 1.0 and s_["key"] not in not_goalie:
             goalie_keys.add(s_["key"])   # drawn with a G on the page, fixed or not
             if s_["key"] not in fixes:
                 gsegs.append(k_)
@@ -881,6 +883,12 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             a_[0] += d_
             a_[1] += d_ if s_["key"] in goalie_keys else 0.0
     goalie_dots = sorted(int(d_) for d_, (tot, gl) in gtime.items() if tot > 0 and gl / tot >= 0.5)
+    # A goalie dot can be linked onto a skater's track later (Eric 2026-12-09: a G at center ice), so the page
+    # draws the G only while the dot is on one of its crease track pieces.
+    gspans = {}
+    for k, s_ in enumerate(segs):
+        if dot[k] in keep_dot and int(dot[k]) in goalie_dots and s_["key"] in goalie_keys:
+            gspans.setdefault(str(int(dot[k])), []).append([round(float(s_["t"][0]), 2), round(float(s_["t"][-1]), 2)])
     (out / "dots.json").write_text(json.dumps(dots_tracks))
     (out / "capped.json").write_text(json.dumps(capped))
     (out / "dot_fix.json").unlink(missing_ok=True)  # page fixes are now baked in through team_fix.json
@@ -912,7 +920,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             else:
                 fp.append([])
         (out / f"{m}.json").write_text(json.dumps({"frames": fr, "cam_t": ts, "H": Hs, "foot": fp, "good": gd}, separators=(",", ":")))
-    meta = {"game": game_id, "goalies": goalie_dots, "duration": duration, "minutes": nmin, "k1": k1[0], "k2": k1[1],
+    meta = {"game": game_id, "goalies": goalie_dots, "goalie_spans": gspans, "duration": duration, "minutes": nmin, "k1": k1[0], "k2": k1[1],
             "dims": {"W": W, "blue": b, "doty": dy, "goal": g},
             "near_y": cfg.get("near_boards_y"), "dot_y_min": cfg.get("dot_y_min", -W - 1.5), "link_s": link_s, "hold_end_s": hold_end_s, "built": __import__("time").time()}
     (out / "meta.json").write_text(json.dumps(meta))

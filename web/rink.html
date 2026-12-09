@@ -222,7 +222,8 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
 </dialog>
 
 <script>
-let GOALIES=new Set();
+let GOALIES=new Set(), GSPANS={};
+function isGoalie(id,t,x){if(!GOALIES.has(id)||DOTFIX['ng:'+id]||Math.abs(x)<60) return false; const sp=GSPANS[id]; if(!sp) return true; return sp.some(q=>t>=q[0]-1&&t<=q[1]+1)}
 const params=new URLSearchParams(location.search);
 let START_T=+(params.get('t')||0);   // ?t= seconds: open the game at that moment (links from the coaching page)
 let GAME=params.get('game')||'2026-09-26';
@@ -259,7 +260,7 @@ async function loadGame(id){
   const r=await fetch(`/api/games/${id}/rink/meta?v=${Date.now()}`);
   if(!r.ok){META=null; document.getElementById('count').textContent='Rink view not built for this game yet'; vid.removeAttribute('src'); vid.load(); draw(); return}
   vid.removeAttribute('src'); vid.load();   // close the old game's stream before opening the new one
-  META=await r.json(); GOALIES=new Set(META.goalies||[]); vid.src=`/video/${id}/master.mp4`; scrub.max=META.duration;
+  META=await r.json(); GOALIES=new Set(META.goalies||[]); GSPANS=META.goalie_spans||{}; vid.src=`/video/${id}/master.mp4`; scrub.max=META.duration;
   if(START_T>0){const t0=START_T; START_T=0; vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t0; draw()},{once:true})}
   getMin(0); draw(); showLearn(); showTraining(id);
 }
@@ -360,7 +361,7 @@ function draw(){
   const ps=showDots?playersAt(t).filter(p=>showHeld||!p[4]):[]; SHOWN=ps; let nW=0,nB=0;
   for(const p of ps){const a=X.f(p[1],p[2]); ctx.globalAlpha=p[4]?0.45:1; ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(5*R.k,1.6*X.sc),0,7);
     ctx.fillStyle=teamColor(p[3]); ctx.fill(); ctx.lineWidth=1.6*R.k; ctx.strokeStyle=p[3]==='w'?css('--usring'):'rgba(255,255,255,.9)'; if(p[4]) ctx.setLineDash([3*R.k,2*R.k]); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha=1;
-    if(GOALIES.has(p[0])){ctx.fillStyle=p[3]==='w'?'#17202a':'#fff'; ctx.font=`700 ${Math.max(9*R.k,1.9*X.sc)}px Inter, sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('G',a[0],a[1]+.5*R.k); ctx.textBaseline='alphabetic'}
+    if(isGoalie(p[0],t,p[1])){ctx.fillStyle=p[3]==='w'?'#17202a':'#fff'; ctx.font=`700 ${Math.max(9*R.k,1.9*X.sc)}px Inter, sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('G',a[0],a[1]+.5*R.k); ctx.textBaseline='alphabetic'}
     if(p[3]==='w')nW++; if(p[3]==='b')nB++;
     if(p[0]===HOV){ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(5*R.k,1.6*X.sc)+5*R.k,0,7); ctx.strokeStyle=css('--pen'); ctx.lineWidth=3*R.k; ctx.stroke();
       ctx.fillStyle=css('--fg'); ctx.font=`600 ${12*R.k}px Inter, sans-serif`; ctx.textAlign='left'; ctx.fillText(String(p[0]),a[0]+10*R.k,a[1]-8*R.k)}}
@@ -424,11 +425,13 @@ function nearest(list,p,ft){let best=null,bd=ft; for(const d of list){const dd=M
 const menu=document.createElement('div'); menu.className='fixmenu'; menu.hidden=true; document.body.appendChild(menu);
 function hideMenu(){menu.hidden=true}
 function showMenu(e,id){
-  menu.innerHTML='<div class="fm-h">This dot is</div>'+[['w','White'],['b','Blue'],['r','Referee'],['x','Not a player']].map(([k,l])=>`<button data-k="${k}">${l}</button>`).join('');
+  const opts=[['w','White'],['b','Blue'],['r','Referee'],['x','Not a player']];
+  if(GOALIES.has(+id)&&!DOTFIX['ng:'+id]) opts.push(['ng','Not a goalie']);
+  menu.innerHTML='<div class="fm-h">This dot is</div>'+opts.map(([k,l])=>`<button data-k="${k}">${l}</button>`).join('');
   menu.style.left=Math.min(e.clientX+8, innerWidth-170)+'px'; menu.style.top=(e.clientY+8+scrollY)+'px'; menu.hidden=false;
-  menu.querySelectorAll('button').forEach(b=>b.onclick=async()=>{const k=b.dataset.k; DOTFIX[id]=k; hideMenu(); draw();
+  menu.querySelectorAll('button').forEach(b=>b.onclick=async()=>{const k=b.dataset.k; if(k==='ng') DOTFIX['ng:'+id]=1; else DOTFIX[id]=k; hideMenu(); draw();
     try{const r=await fetch(`/api/games/${GAME}/rink/teamfix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dot:+id,team:k,built:META&&META.built})});
-      if(r.status===409){delete DOTFIX[id]; const t=vid.currentTime; await loadGame(GAME); vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true}); document.getElementById('count').textContent='The rink was rebuilt since this page loaded, so that fix was not saved. Dots are refreshed now. Please click it again.'; return}
+      if(r.status===409){delete DOTFIX[id]; delete DOTFIX['ng:'+id]; const t=vid.currentTime; await loadGame(GAME); vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true}); document.getElementById('count').textContent='The rink was rebuilt since this page loaded, so that fix was not saved. Dots are refreshed now. Please click it again.'; return}
       if(!r.ok) throw 0}
     catch(_){document.getElementById('count').textContent='Could not save that fix. Try again.'}});
 }
