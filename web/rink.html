@@ -666,7 +666,7 @@ async function showTraining(id){ clearTimeout(trainTimer); const el=document.get
   let T=null; try{const r=await fetch(`/api/games/${id}/training?v=${Date.now()}`); if(r.ok) T=await r.json()}catch(_){}
   if(GAME!==id) return; if(!T){el.hidden=true; return}
   const J=T.jersey==='blue'?'Blue':'White', st=T.status, run=st&&st.state==='running'&&(Date.now()/1000-(st.t||0))<20*60;
-  const c=T.sorted||{}, n=(c.ours||0)+(c.them||0)+(c.ref||0)+(c.other||0)+(c.skip||0);
+  const c=T.sorted||{}, n=(c.ours||0)+(c.them||0)+(c.ref||0)+(c.other||0)+(c.skip||0)+(c.goalie||0);
   const counts=`<div class="counts"><span>Sorted on this game <b>${n}</b>${T.pool?` of ${T.pool}`:''}</span><span>Ours <b>${c.ours||0}</b></span><span>Them <b>${c.them||0}</b></span><span>Refs <b>${c.ref||0}</b></span><span>Not player <b>${c.other||0}</b></span><span>Mixed <b>${c.skip||0}</b></span></div>`;
   let html;
   if(run){ html=`<div class="hd"><b>Retraining the ${J.toLowerCase()}-jersey model</b><span class="status">${st.pct||0}% · started ${agoStr(st.started||st.t)}</span></div>

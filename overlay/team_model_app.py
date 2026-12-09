@@ -33,7 +33,9 @@ image = (
 DATA = pathlib.Path("/data")
 CH, CW = 168, 84          # crop size (multiples of the 14 px ViT patch)
 PER_TRACK = 6
-CLASSES = ["ours", "them", "ref", "other"]
+CLASSES = ["ours", "them", "ref", "other", "goalie"]   # goalie added 2026-12-09: goalies by look, either team
+GOALIE_TAGS = {"2026-09-26": {"10"}}   # jersey numbers that were goalies in tagged games (Sep 26 roster: #10)
+GOALIE_SEED_S = 8.0   # crease tracks at least this long seed the goalie class until enough are sorted by hand
 
 
 def gdir(g):
@@ -138,6 +140,16 @@ def labels(game_id, jersey):
     fx = json.loads((rink / "team_fix.json").read_text()) if (rink / "team_fix.json").exists() else {}
     for k, v in fx.items():
         lab[k] = {"x": "other", "r": "ref"}.get(v, "ours" if v == ours_code else "them")
+    # goalies: tagged goalie numbers, plus tracks that sat in a crease (from the rink build) until 40 are sorted by hand
+    for k, v in tags.items():
+        if str(v) in GOALIE_TAGS.get(game_id, ()):
+            lab[k] = "goalie"
+    gk = rink / "goalie_keys.json"
+    if gk.exists() and sum(v == "goalie" for v in hand.values()) < 40:
+        nog = set(json.loads((rink / "goalie_fix.json").read_text())) if (rink / "goalie_fix.json").exists() else set()
+        for k, d in json.loads(gk.read_text()).items():
+            if d >= GOALIE_SEED_S and k not in nog and lab.get(k) != "ref":
+                lab[k] = "goalie"
     for k, v in hand.items():
         if v in CLASSES:
             lab[k] = v
@@ -676,6 +688,47 @@ def make_sort_pool(game_id: str, n: int = 600, keep: bool = False) -> dict:
     (out / "pool.json").write_text(json.dumps([{"track": k, "guess": guess[k]} for k in pick]))
     vol.commit()
     return {"pool": len(pick), "by_guess": {c: sum(guess[k] == c for k in pick) for c in CLASSES}}
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=4, memory=16384, timeout=3600)
+def add_goalie_candidates(game_id: str, n: int = 60) -> dict:
+    """Put up to n likely goalies at the front of the sort pool: tracks that sat in a crease (rink build) and
+    tracks the model calls goalie, not yet sorted. Thumbnails like make_sort_pool."""
+    import cv2
+    import numpy as np
+    vol.reload()
+    rink = gdir(game_id) / "rink"
+    pool_p = gdir(game_id) / "sort" / "pool.json"
+    pool = json.loads(pool_p.read_text()) if pool_p.exists() else []
+    sl = gdir(game_id) / "sort" / "labels.json"
+    hand = json.loads(sl.read_text()) if sl.exists() else {}
+    have = {e["track"] for e in pool} | set(hand)
+    ids, ims = load_crops(game_id)
+    cnt = {}
+    for i in ids:
+        cnt[str(i)] = cnt.get(str(i), 0) + 1
+    gk = json.loads((rink / "goalie_keys.json").read_text()) if (rink / "goalie_keys.json").exists() else {}
+    pred = json.loads((rink / "team_pred.json").read_text()) if (rink / "team_pred.json").exists() else {}
+    pg = {}
+    if "goalie" in pred.get("classes", []):
+        j = pred["classes"].index("goalie")
+        pg = {k: p[j] for k, p in pred["tracks"].items()}
+    cand = sorted({k for k in gk} | {k for k, p in pg.items() if p >= 0.3}, key=lambda k: -(gk.get(k, 0) / 10 + pg.get(k, 0)))
+    cand = [k for k in cand if k not in have and cnt.get(k, 0) >= 3]
+    pick = cand[:n]
+    out = gdir(game_id) / "sort"
+    out.mkdir(parents=True, exist_ok=True)
+    order = np.argsort(ids, kind="stable")
+    ids_s = ids[order]
+    for k in pick:
+        a, b = np.searchsorted(ids_s, k, "left"), np.searchsorted(ids_s, k, "right")
+        sel = order[a:b][np.linspace(0, b - a - 1, 3).astype(int)]
+        cv2.imwrite(str(out / f"{k.replace(':', '_')}.jpg"), cv2.cvtColor(np.hstack([ims[j] for j in sel]), cv2.COLOR_RGB2BGR),
+                    [cv2.IMWRITE_JPEG_QUALITY, 88])
+    pool = [{"track": k, "guess": "goalie"} for k in pick] + pool
+    pool_p.write_text(json.dumps(pool))
+    vol.commit()
+    return {"added": len(pick), "candidates": len(cand), "crease_tracks": len(gk)}
 
 
 @app.function(image=image, volumes={str(DATA): vol}, timeout=4 * 3600)

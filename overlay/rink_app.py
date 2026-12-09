@@ -567,7 +567,7 @@ def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
         # the model's "ours" is the jersey color it was trained on, which a game in the other jersey can
         # still use as a color call (a white model on a blue game: its "ours" means the white team)
         mo = "b" if str(nn.get("jersey", "white")).startswith("b") else "w"
-        code = {"ours": mo, "them": "b" if mo == "w" else "w", "ref": "r", "other": "x"}
+        code = {"ours": mo, "them": "b" if mo == "w" else "w", "ref": "r", "other": "x", "goalie": None}   # goalie: team from the net he guards
         cls_nn = nn["classes"]
         Pn = np.array([nn["tracks"].get(f"{k[0]}:{k[1]}", [0.25] * len(cls_nn)) for k in keys])
         for i in range(len(keys)):
@@ -577,7 +577,7 @@ def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
             need = 0.9 if (cls_nn[j] == "ref" and raw_rules[i] != "r") else 0.6
             # "not a player" from the model alone never removes a dot: fans are already dropped by their
             # position, and at Sep 19 it called kids behind the netting "not a player"
-            if Pn[i, j] >= need and cls_nn[j] != "other":
+            if Pn[i, j] >= need and cls_nn[j] not in ("other", "goalie"):
                 rules[i] = code[cls_nn[j]]
         X = np.c_[X, Pn * 3]
     y = np.array([fx.get(k, tags.get(k, rules[i])) for i, k in enumerate(keys)])
@@ -773,16 +773,29 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     goalie_keys = set()
     gfp = DATA / "games" / game_id / "rink" / "goalie_fix.json"
     not_goalie = set(json.loads(gfp.read_text())) if gfp.exists() else set()   # "Not a goalie" clicks, per track
+    # goalies by look (team model "goalie" class, 2026-12-09): the crease test misses goalies whose mapped spot
+    # wobbles (Haverhill far net: 75 to 96 ft out as the camera pans) or whose box the tracker hands around
+    tpp = DATA / "games" / game_id / "rink" / "team_pred.json"
+    tpj = json.loads(tpp.read_text()) if tpp.exists() else {}
+    look_goalie = set()
+    if "goalie" in tpj.get("classes", []):
+        jg = tpj["classes"].index("goalie")
+        look_goalie = {k for k, p in tpj["tracks"].items() if p[jg] >= 0.5}
+    crease_keys = {}
     for k_, s_ in enumerate(segs):
         inc = (np.abs(s_["X"]) > g - 7) & (np.abs(s_["Y"]) < 12)   # 12 ft: goalies hug the posts and the far side maps a few feet off (Dec 5)
         if s_["team"] in ("w", "b") and inc.any():
             w_ = 5.0 if s_["key"] in fixes else 1.0
             for t_, x_ in zip(s_["t"][inc][::3], s_["X"][inc][::3]):
                 crease.append((t_, np.sign(x_), s_["team"], w_))
-        if inc.mean() >= 0.7 and s_["t"][-1] - s_["t"][0] >= 1.0 and s_["key"] not in not_goalie:
+        crease_like = inc.mean() >= 0.7 and s_["t"][-1] - s_["t"][0] >= 1.0
+        if crease_like:
+            crease_keys[s_["key"]] = round(crease_keys.get(s_["key"], 0.0) + float(s_["t"][-1] - s_["t"][0]), 1)
+        if (crease_like or s_["key"] in look_goalie) and s_["key"] not in not_goalie:
             goalie_keys.add(s_["key"])   # drawn with a G on the page, fixed or not
             if s_["key"] not in fixes:
                 gsegs.append(k_)
+    (DATA / "games" / game_id / "rink" / "goalie_keys.json").write_text(json.dumps(crease_keys))   # seeds the goalie class
     n_goalie = 0
     if crease:
         C_ = np.array([(c[0], c[1], 1.0 if c[2] == "b" else 0.0, c[3]) for c in crease])

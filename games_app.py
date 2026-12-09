@@ -634,11 +634,11 @@ def web():
 
     @api.post("/api/games/{game_id}/sort/label")
     async def sort_label(game_id: str, req: Request):
-        """Body {"track": "0:123", "label": "ours|them|ref|other|skip"}; label null clears it."""
+        """Body {"track": "0:123", "label": "ours|them|ref|other|skip|goalie"}; label null clears it."""
         check(req)
         body = await req.json()
         track, label = str(body.get("track", "")), body.get("label")
-        if game_id not in game_ids() or ":" not in track or label not in (None, "ours", "them", "ref", "other", "skip"):
+        if game_id not in game_ids() or ":" not in track or label not in (None, "ours", "them", "ref", "other", "skip", "goalie"):
             raise HTTPException(400)
         with SORT_LOCK:
             labels = sort_labels(game_id)
@@ -665,7 +665,7 @@ def web():
         last = json.loads(vread(f"models/team_{j}_last.json") or b"{}")
         with SORT_LOCK:
             labels = dict(sort_labels(game_id))
-        counts = {c: sum(v == c for v in labels.values()) for c in ("ours", "them", "ref", "other", "skip")}
+        counts = {c: sum(v == c for v in labels.values()) for c in ("ours", "them", "ref", "other", "skip", "goalie")}
         pool = json.loads(vread(f"games/{game_id}/sort/pool.json") or b"[]")
         pred = rink_read(game_id, "team_pred.json")
         used = None
