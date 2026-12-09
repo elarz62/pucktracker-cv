@@ -8,7 +8,9 @@ from matplotlib.path import Path
 
 STEP = 0.25   # analysis sample, seconds
 SURE = 0.75
-MIN = {'bunch': 3, 'high': 4, 'gap': 0.25, 'net': 3, 'backcheck': 1.5, 'width': 3}
+MIN = {'bunch': 3, 'high': 4, 'gap': 0.25, 'net': 3, 'backcheck': 1.5, 'width': 3,
+       # good plays (Eric 2026-12-09): the mirror images, held longer so only clear examples count
+       'g_net': 3, 'g_width': 2, 'g_high': 5, 'g_space': 4}
 SPOTS = [(0, 0)] + [(sx * 20, sy * 22) for sx in (-1, 1) for sy in (-1, 1)] + [(sx * 69, sy * 22) for sx in (-1, 1) for sy in (-1, 1)]
 
 
@@ -162,6 +164,27 @@ def find(df, cams, conf, cfg, ours='b'):
             spread = float(fw.y.max() - fw.y.min())
             if spread < 20 and visible(t, [(fw.a.mean(), -30), (fw.a.mean(), 30)]):
                 hits['width'].append((t, 20 - spread, {'lane_ft': round(spread), 'n': int(len(fw)), 'at': round(float(fw.a.mean()))}))
+
+        # ---- good plays. Presence checks: only sure-colored players of ours count, so a wrong color can't invent one.
+        if (th.a < -50).sum() >= 2 and visible(t, [(-80, -10), (-80, 10), (-62, 0)]):   # net front covered
+            slot = us[(us.a < -60) & (us.y.abs() < 12)]
+            if len(slot):
+                hits['g_net'].append((t, float((th.a < -50).sum()), {'their_deep': int((th.a < -50).sum())}))
+        if len(fw) >= 3:   # three lanes on the rush
+            spread = float(fw.y.max() - fw.y.min())
+            if spread >= 45 and visible(t, [(fw.a.mean(), -30), (fw.a.mean(), 30)]):
+                hits['g_width'].append((t, spread - 45, {'lane_ft': round(spread), 'n': int(len(fw)), 'at': round(float(fw.a.mean()))}))
+        deep_th = th[th.a > 25]
+        if (us.a > 25).sum() >= 3 and len(deep_th) >= 2 and ca > 45 and visible(t, [(32, -15), (32, 15)]):
+            high = us[(us.a > 25) & (us.a < 50)]
+            if len(high) and (us.a > 55).sum() >= 2:   # one high, at least two low working the puck
+                hits['g_high'].append((t, float((us.a > 55).sum()), {'high_ft_in': round(float(high.a.min() - 25))}))
+            P = us[us.a > 25][['a', 'y']].values
+            if len(P) >= 4:   # spread out in their zone
+                dd = np.hypot(*(P[:, None, :] - P[None, :, :]).transpose(2, 0, 1))
+                mind = float(dd[np.triu_indices(len(P), 1)].min())
+                if mind >= 15:
+                    hits['g_space'].append((t, mind - 15, {'n': int(len(P)), 'closest_ft': round(mind)}))
 
     def episodes(h, min_s, gap_s=1.0):
         out, cur = [], []

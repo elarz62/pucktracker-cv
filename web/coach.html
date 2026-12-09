@@ -45,6 +45,7 @@ textarea{width:100%;min-height:52px;font:14px var(--body);color:var(--fg);backgr
 .saved{font-size:13px;color:var(--muted)}
 .tag{font:600 11px var(--body);text-transform:uppercase;letter-spacing:.05em;padding:2px 6px;border-radius:4px;border:1px solid var(--line);color:var(--muted)}
 .tag.gone{border-color:var(--meh);color:var(--meh)}
+.tag.good{border-color:#1f9d55;color:#fff;background:#1f9d55}
 #upd[disabled]{opacity:.6;cursor:progress}
 .ustat{font-size:13px;color:var(--muted);max-width:40ch}
 .tally{font-size:14px;color:var(--muted)}
@@ -95,7 +96,7 @@ function render(){
   for(const m of DATA.moments){
     const g=(DATA.grades||{})[m.id];
     const el=document.createElement('article'); el.className='card'; el.dataset.id=m.id;
-    el.innerHTML=`<div class="top"><span class="kind">${esc(m.kind)}${m.auto?' <span class="tag" title="Found by the finders after an update. The text is a template; not yet checked on video.">New, auto text</span>':''}${m.still_found===false&&!(g&&g.grade==='useful')?' <span class="tag gone" title="With the latest colors the finders no longer see this.">No longer flagged</span>':''}</span><span class="when">Period ${m.period} · video ${fmt(m.t)}</span></div>
+    el.innerHTML=`<div class="top"><span class="kind">${m.good?'<span class="tag good" title="Something we did well, to show the team">Good play</span> ':''}${esc(m.kind)}${m.auto?' <span class="tag" title="Found by the finders after an update. The text is a template; not yet checked on video.">New, auto text</span>':''}${m.still_found===false&&!(g&&g.grade==='useful')?' <span class="tag gone" title="With the latest colors the finders no longer see this.">No longer flagged</span>':''}</span><span class="when">Period ${m.period} · video ${fmt(m.t)}</span></div>
       <h2>${esc(m.title)}</h2>
       <img alt="Rink snapshot: ${esc(m.title)}" loading="lazy" src="/api/games/${GAME}/coach/img/${m.id}.png">
       <p><span class="lbl">What we saw.</span> ${esc(m.saw)}</p>

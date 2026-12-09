@@ -13,8 +13,12 @@ image = (modal.Image.debian_slim(python_version="3.11").apt_install("fonts-dejav
          .add_local_file(pathlib.Path(__file__).parent / "finders.py", "/root/finders.py"))
 
 KINDS = ("bunch", "net", "width", "high")   # the rush finders (gap, backcheck) stay off: not trustworthy yet
-LABEL = {"bunch": "Bunching", "net": "Net front", "width": "Width", "high": "Nobody high"}
+GOOD = ("g_net", "g_width", "g_high", "g_space")   # good plays (Eric 2026-12-09)
+LABEL = {"bunch": "Bunching", "net": "Net front", "width": "Width", "high": "Nobody high",
+         "g_net": "Net front covered", "g_width": "Three lanes", "g_high": "High forward", "g_space": "Good spacing"}
 NEW_MAX = 6
+GOOD_MAX = 6
+GOOD_PER_KIND = 2
 SPACING = 20.0   # seconds between moments
 
 
@@ -39,6 +43,26 @@ def text(kind, e, period):
                     saw=f"{zone(i.get('at', 0))}, period {period}. {i['n']} of our players move up ice inside a {i['lane_ft']} ft wide lane for about {d} seconds.",
                     why="Attacking in one lane lets one defender cover everyone. Width stretches their defense and opens the middle.",
                     cue="Fill three lanes: wide, middle, wide.")
+    if kind == "g_net":
+        return dict(title="Net front covered",
+                    saw=f"Our zone, period {period}. For about {d} seconds {i['their_deep']} of their players are deep in our zone and one of ours holds the slot.",
+                    why="A player at the net front takes away rebounds, tips and screens, so their shots stay one-and-done.",
+                    cue="Keep it up: low defenseman owns the net front, stick on stick.")
+    if kind == "g_width":
+        return dict(title="Three lanes on the rush",
+                    saw=f"{zone(i.get('at', 0))}, period {period}. {i['n']} of our players move up ice spread about {i['lane_ft']} ft across for about {d} seconds.",
+                    why="Spreading wide, middle, wide makes one defender pick a lane, which opens a pass or the middle.",
+                    cue="This is it: wide, middle, wide every rush.")
+    if kind == "g_high":
+        return dict(title="Forward stays high",
+                    saw=f"Their zone, period {period}. For about {d} seconds two of ours work deep while one stays high, about {i['high_ft_in']} ft inside their blue line.",
+                    why="The high forward keeps the puck in at the blue line and is the first one back if they clear it.",
+                    cue="Keep doing this: one high at the top of the circles.")
+    if kind == "g_space":
+        return dict(title=f"{i['n']} of ours spread out in their zone",
+                    saw=f"Their zone, period {period}. For about {d} seconds {i['n']} of our skaters are in their zone and no two are closer than about {i['closest_ft']} ft.",
+                    why="Spread out, every player is a passing option and one defender can't cover two of ours.",
+                    cue="Good spacing: find open ice, don't chase the puck.")
     return dict(title="Nobody high in their zone",
                 saw=f"Their zone, period {period}. For about {d} seconds none of our skaters is between their blue line and the top of the circles.",
                 why="Without a high forward, a cleared puck turns into their rush and our defense is outnumbered.",
@@ -63,15 +87,15 @@ def snapshot(path, minute, t, kind, e, g):
     gx = 89 * g
     d.text((P(gx, 0)[0] - (70 if g > 0 else -10), P(0, -42.5)[1] + 4), "OUR NET", fill=(31, 95, 214), font=F)
     d.rectangle([P(gx - (4 if g > 0 else 0), 3), P(gx + (0 if g > 0 else 4), -3)], fill=(31, 95, 214))
-    hl = (242, 183, 5)
+    hl = (31, 157, 85) if kind.startswith("g_") else (242, 183, 5)
     if kind == "bunch":
         a, y = e["info"]["at"]
         x = -a * g
         d.ellipse([P(x - 15, y + 15), P(x + 15, y - 15)], outline=hl, width=5)
-    elif kind == "net":
+    elif kind in ("net", "g_net"):
         x0, x1 = sorted([60 * g, 89 * g])
         d.rectangle([P(x0, 12), P(x1, -12)], outline=hl, width=5)
-    elif kind == "high":
+    elif kind in ("high", "g_high"):
         x0, x1 = sorted([-20 * g, -48 * g])
         d.rectangle([P(x0, 40), P(x1, -40)], outline=hl, width=5)
     fr = min(minute["frames"], key=lambda f: abs(f[0] - t))
@@ -124,25 +148,41 @@ def update(game_id: str, relearn: bool = True) -> dict:
                 keep.append(m)
             else:
                 dropped += 1
-        cands = sorted(((k, e) for k in KINDS for e in eps.get(k, [])), key=lambda z: -z[1]["sev"] * z[1]["dur"])
+        rank = lambda z: -z[1]["sev"] * z[1]["dur"]
+        cands = sorted(((k, e) for k in KINDS for e in eps.get(k, [])), key=rank)
+        # good plays: the best few of each kind, so one common kind (a forward high) can't fill the list
+        good = []
+        for k in GOOD:
+            good += sorted(((k, e) for e in eps.get(k, [])), key=rank)[:GOOD_PER_KIND * 2]
+        good.sort(key=rank)
         nid = max([m["id"] for m in M["moments"]] + [-1]) + 1
         added = []
-        for k, e in cands:
-            if len(added) >= NEW_MAX:
-                break
+        n_bad = n_good = 0
+        per_kind = {}
+        for k, e in cands + good:
+            is_good = k in GOOD
+            if (n_good if is_good else n_bad) >= (GOOD_MAX if is_good else NEW_MAX):
+                continue
+            if is_good and per_kind.get(k, 0) >= GOOD_PER_KIND:
+                continue
             t = round((e["t0"] + e["t1"]) / 2, 1)
             if any(abs(t - m["t"]) < SPACING for m in keep + added):
                 continue
             per = period_of(t, cfg)
             m = dict(id=nid, kind=LABEL[k], t=t, start=round(e["t0"] - 4, 1), end=round(e["t1"] + 3, 1), period=per,
-                     img=f"{nid}.png", auto=True, still_found=True, **text(k, e, per))
+                     img=f"{nid}.png", auto=True, still_found=True, good=is_good, **text(k, e, per))
+            if is_good:
+                n_good += 1
+                per_kind[k] = per_kind.get(k, 0) + 1
+            else:
+                n_bad += 1
             snapshot(cd / f"{nid}.png", minutes[int(t // 60)], t, k, e, float(sign(np.array([t]))[0]))
             added.append(m)
             nid += 1
         M["moments"] = sorted(keep + added, key=lambda m: m["t"])
         M["updated"] = time.time()
         (cd / "moments.json").write_text(json.dumps(M, indent=1))
-        res = dict(added=len(added), dropped=dropped, kept=len(keep), faceoffs=len(faceoffs),
+        res = dict(added=len(added), good_added=n_good, dropped=dropped, kept=len(keep), faceoffs=len(faceoffs),
                    no_longer_found=[m["id"] for m in keep if not m["still_found"]])
         st(state="done", **res)
         return res
