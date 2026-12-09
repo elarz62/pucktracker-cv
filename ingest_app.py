@@ -253,7 +253,10 @@ def untangle(game_id: str, rebuild: bool = True) -> dict:
         fn("pucktracker-teammodel", "torso").remote(game_id)
         res["predict"] = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)
         if game.get("refs"):
-            res["rink"] = fn("pucktracker-rink", "build").remote(game_id)
+            # the camera did not change, only track ids: rename tracks in the saved camera pass when possible
+            rc = fn("pucktracker-rink", "relabel_cache").remote(game_id) if (d / "rink" / "chunks.pkl").exists() else {"ok": False}
+            res["relabel"] = rc
+            res["rink"] = fn("pucktracker-rink", "build").remote(game_id, only_produce=bool(rc.get("ok")))
             res["pool"] = fn("pucktracker-teammodel", "make_sort_pool").remote(game_id, keep=True)
     (d / "teamcut.json").write_text(json.dumps(res, default=str))
     vol.commit()

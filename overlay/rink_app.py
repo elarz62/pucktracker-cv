@@ -463,6 +463,73 @@ def build(game_id: str, chunk: float = 60.0, link_s: float = 1.5, hold_end_s: fl
     return stats
 
 
+@app.function(image=image, volumes={str(DATA): vol}, cpu=2, memory=8192, timeout=3600)
+def relabel_cache(game_id: str, src_name: str = "tracks_before_teamcut.csv", dry: bool = False) -> dict:
+    """After team cuts (team_model_app.teamcut) only track ids change, not the camera, so rename the tracks in
+    the cached camera pass (chunks.pkl) instead of redoing it (a full camera pass costs about $3.50 a game).
+    Feature rows carry no frame number, so the camera pass is replayed over the original tracks to recover
+    each row's frame; any chunk that does not match row for row is reported and nothing is written."""
+    import numpy as np
+    import pandas as pd
+    import pickle
+    vol.reload()
+    game = load_game(game_id)
+    cache = DATA / "games" / game_id / "rink" / "chunks.pkl"
+    res = pickle.loads(cache.read_bytes())
+    parts = {}
+    for i, p in enumerate(game["parts"]):
+        od = DATA / "out" / pathlib.Path(p["file"]).stem
+        src = od / src_name
+        if not src.exists() or not (od / "teamcut.json").exists():
+            continue
+        pr = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate",
+                             "-of", "csv=p=0", str(DATA / "videos" / p["file"])], capture_output=True, text=True).stdout.strip()
+        a, b = pr.split("/")
+        tr = pd.read_csv(src, usecols=["frame", "track_id", "x1", "y1", "x2", "y2"])
+        cuts = {int(t): v for t, v in json.loads((od / "teamcut.json").read_text())["cuts"].items()}
+        parts[i] = (float(a) / float(b), {f: g for f, g in tr.groupby("frame")}, cuts)
+    H, W = range(1080), range(1920)
+    bad, renamed, first_bad = 0, 0, None
+    for r in res:
+        if r["part"] not in parts:
+            continue
+        fps, byf, cuts = parts[r["part"]]
+        frames = []
+        for n, pose in enumerate(r["poses"]):
+            if np.isnan(pose[0]):
+                continue
+            fr = int(round((r["t0"] + n / 6.0) * fps))
+            g = byf.get(fr)
+            if g is None:
+                continue
+            for rw in g.itertuples():
+                x1, y1, x2, y2 = int(rw.x1), int(rw.y1), int(rw.x2), int(rw.y2)
+                if len(H[max(y1, 0):y1 + max(2, int((y2 - y1) * 0.55))]) and len(W[max(x1, 0):x2]):
+                    t = int(rw.track_id)
+                    nid = next((pc["id"] for pc in cuts.get(t, ()) if pc["from"] <= fr < pc["to"]), t)
+                    frames.append((t, nid))
+        # rows may hold the original ids or, when the cuts were already applied, the new ones
+        if len(frames) != len(r["feats"]) or any(row[0] not in f for f, row in zip(frames, r["feats"])):
+            bad += 1
+            if bad == 1:
+                first_bad = {"part": r["part"], "t0": r["t0"], "n": len(frames), "feats": len(r["feats"]), "fps": fps,
+                             "at": next(((j, frames[j], r["feats"][j][0]) for j in range(min(len(frames), len(r["feats"]))) if r["feats"][j][0] not in frames[j]), None)}
+            continue
+        new = []
+        for (t, nid), row in zip(frames, r["feats"]):
+            renamed += nid != row[0]
+            new.append((nid,) + tuple(row[1:]))
+        r["_new"] = new
+    if bad or dry:
+        return {"ok": not bad, "bad_chunks": bad, "chunks": len(res), "renamed_rows": renamed, "first_bad": first_bad}
+    for r in res:
+        if "_new" in r:
+            r["feats"] = r.pop("_new")
+    cache.write_bytes(pickle.dumps(res))
+    vol.commit()
+    return {"ok": True, "renamed_rows": renamed}
+
+
 def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
     """Team-color model trained on every player's jersey colors.
 
