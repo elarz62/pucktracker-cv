@@ -345,9 +345,13 @@ function trailFor(t,secs){const tr=new Map(); for(const m of new Set([Math.floor
 function camAt(t){const D=MIN[Math.floor(t/60)]; if(!D||!D.cam_t.length) return null; const i=idxIn(D.cam_t,t); return {H:D.H[i],foot:D.foot[i],good:D.good[i]}}
 const teamColor=c=>c==='w'?css('--us'):c==='b'?css('--them'):c==='r'?css('--ref'):'#9aa3ad';
 function applyH(H,x,y){const X=H[0]*x+H[1]*y+H[2],Y=H[3]*x+H[4]*y+H[5],Z=H[6]*x+H[7]*y+H[8];if(Z<=0)return null;let u=(X/Z-960)/960,v=(Y/Z-540)/960;const k=META.k1||0,k2=META.k2||0,q=u*u+v*v; if(q>2.2||1+3*k*q+5*k2*q*q<=0.05)return null; const r=1+k*q+k2*q*q;return [u*r*960+960,v*r*960+540]}
+// Phones and iPads (2026-12-09): draw for the frame actually on screen (requestVideoFrameCallback gives its time;
+// currentTime can run a few frames ahead on iOS), and never move the slider under a finger that is dragging it.
+let FRAME_T=null, SCRUBBING=false;
+function shownTime(){return (!vid.paused&&!vid.seeking&&FRAME_T!=null)?FRAME_T:(vid.currentTime||0)}
 function draw(){
-  const t=vid.currentTime||0;
-  scrub.value=t; clock.textContent=`${fmt(t)} / ${fmt(META?META.duration:0)}`;
+  const t=shownTime();
+  if(!SCRUBBING) scrub.value=t; clock.textContent=`${fmt(t)} / ${fmt(META?META.duration:0)}`;
   const s=rinkShapes(STD);
   const R=sizeCanvas(rcan), ctx=rcan.getContext('2d'); ctx.clearRect(0,0,R.w,R.h);
   const X=rinkXf(R.w,R.h,s); drawRink(ctx,X,s,R.k);
@@ -398,13 +402,22 @@ function draw(){
   }
 }
 function loop(){draw(); if(!vid.paused) requestAnimationFrame(loop)}
+function frameLoop(now,md){FRAME_T=md.mediaTime; if(!vid.paused) vid.requestVideoFrameCallback(frameLoop)}
+const HAS_RVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
 playBtn.onclick=()=>{ if(vid.paused) vid.play(); else vid.pause() };
-function skip(d){vid.currentTime=Math.max(0,Math.min((vid.duration||1e9)-0.1,vid.currentTime+d)); draw()}
+function skip(d){seekTo(Math.max(0,Math.min((vid.duration||1e9)-0.1,(seekWant??vid.currentTime)+d))); draw()}
 document.getElementById('back10').onclick=()=>skip(-10); document.getElementById('back1').onclick=()=>skip(-1); document.getElementById('fwd10').onclick=()=>skip(10);
-vid.addEventListener('play',()=>{playBtn.textContent='Pause'; requestAnimationFrame(loop)});
+vid.addEventListener('play',()=>{playBtn.textContent='Pause'; FRAME_T=null; if(HAS_RVFC) vid.requestVideoFrameCallback(frameLoop); requestAnimationFrame(loop)});
 vid.addEventListener('pause',()=>{playBtn.textContent='Play'; draw()});
 vid.addEventListener('seeked',draw); vid.addEventListener('loadeddata',draw);
-scrub.addEventListener('input',()=>{vid.currentTime=+scrub.value; draw()});
+// One seek at a time while dragging (each seek is a new download on a phone), the last position when let go.
+let seekWant=null;
+function seekTo(t){FRAME_T=null; if(vid.seeking){seekWant=t; return} vid.currentTime=t}
+vid.addEventListener('seeked',()=>{if(seekWant!=null){const t=seekWant; seekWant=null; vid.currentTime=t}});
+['pointerdown','touchstart'].forEach(ev=>scrub.addEventListener(ev,()=>{SCRUBBING=true},{passive:true}));
+['pointerup','touchend','touchcancel'].forEach(ev=>scrub.addEventListener(ev,()=>{SCRUBBING=false},{passive:true}));
+scrub.addEventListener('input',()=>{seekTo(+scrub.value); clock.textContent=`${fmt(+scrub.value)} / ${fmt(META?META.duration:0)}`});
+scrub.addEventListener('change',()=>{SCRUBBING=false; seekTo(+scrub.value); draw()});
 document.getElementById('oSlow').onchange=e=>{vid.playbackRate=e.target.checked?0.5:1};
 ['oLines','oCam','oTrail','oHeld'].forEach(id=>document.getElementById(id).onchange=draw);
 window.addEventListener('resize',draw);

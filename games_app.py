@@ -767,6 +767,11 @@ def web():
             raise HTTPException(404, "Rink view not built for this game yet.")
         # minute files are fetched with ?b=<build time>, so they can be cached; meta and learn change on rebuild
         cache = "private, max-age=3600" if name.isdigit() else "no-store"
+        # a minute of dots is about 0.5 MB of JSON and about a tenth of that zipped: matters on a phone connection
+        if "gzip" in req.headers.get("accept-encoding", "") and len(data) > 2000:
+            import gzip
+            return Response(gzip.compress(data, 5), media_type="application/json",
+                            headers={"Cache-Control": cache, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
         return Response(data, media_type="application/json", headers={"Cache-Control": cache})
 
     @api.get("/coach")
