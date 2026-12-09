@@ -780,7 +780,8 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     look_goalie = set()
     if "goalie" in tpj.get("classes", []):
         jg = tpj["classes"].index("goalie")
-        look_goalie = {k for k, p in tpj["tracks"].items() if p[jg] >= 0.5}
+        # top class goalie, or close to it: a goalie track often carries a few skater boxes (Dec 5 0:2200 at 0.47)
+        look_goalie = {k: p[jg] for k, p in tpj["tracks"].items() if p[jg] >= 0.35 and p[jg] >= max(p) - 0.05}
     crease_keys = {}
     for k_, s_ in enumerate(segs):
         inc = (np.abs(s_["X"]) > g - 7) & (np.abs(s_["Y"]) < 12)   # 12 ft: goalies hug the posts and the far side maps a few feet off (Dec 5)
@@ -970,7 +971,9 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     gspans = {}
     for k, s_ in enumerate(segs):
         if dot[k] in keep_dot and int(dot[k]) in goalie_dots and s_["key"] in goalie_keys:
-            gspans.setdefault(str(int(dot[k])), []).append([round(float(s_["t"][0]), 2), round(float(s_["t"][-1]), 2)])
+            # third value: how sure we are it is the goalie (the page shows one G per net, the surest)
+            sc = 0.5 + look_goalie.get(s_["key"], 0.0) if s_["key"] in look_goalie else 0.4 + 0.1 * min(1.0, crease_keys.get(s_["key"], 0.0) / 10)
+            gspans.setdefault(str(int(dot[k])), []).append([round(float(s_["t"][0]), 2), round(float(s_["t"][-1]), 2), round(sc, 3)])
     (out / "dots.json").write_text(json.dumps(dots_tracks))
     (out / "capped.json").write_text(json.dumps(capped))
     (out / "dot_fix.json").unlink(missing_ok=True)  # page fixes are now baked in through team_fix.json
