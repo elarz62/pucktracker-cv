@@ -20,6 +20,7 @@ image = modal.Image.debian_slim(python_version="3.11").apt_install("ffmpeg").add
 
 STEPS = [
     ("track", "Finding players in each video (the longest step, about 30 to 45 minutes for a full game)"),
+    ("untangle", "Re-checking crossings: splitting tracks that jump from one team to the other"),
     ("master", "Building the game video"),
     ("boxes", "Placing player boxes on the video"),
     ("teams", "Sorting players into teams with the current model"),
@@ -78,6 +79,17 @@ def process(game_id: str, pad: float = 15.0) -> dict:
         list(fn("pucktracker-retrack", "retrack").starmap(jobs))
         mark("track", "done")
 
+        # The tracker sometimes hands a box from one kid to another at a crossing; when the kids are on
+        # different teams the team model sees the track change team. Cut those tracks before anything else
+        # reads them. Needs this jersey's team model; without one the tracks stay as they are.
+        mark("untangle", "running")
+        jersey = "blue" if str(game.get("team_color", "white")).startswith("b") else "white"
+        try:
+            cs = list(fn("pucktracker-teammodel", "teamcut").starmap([(game_id, i, jersey, True) for i in range(len(game["parts"]))]))
+            mark("untangle", "done", f"Split {sum(c['cut_tracks'] for c in cs)} tracks that changed team.")
+        except Exception as e:
+            mark("untangle", "skipped", f"Skipped: {str(e)[-120:]}")
+
         mark("master", "running")
         master.get()
         mark("master", "done")
@@ -125,6 +137,127 @@ def process(game_id: str, pad: float = 15.0) -> dict:
         status["error"] = str(e)[-600:]
         save()
         raise
+
+
+CLS_OF_FIX = {"x": "other", "r": "ref"}
+
+
+def migrate_labels(game_id: str, jersey: str) -> dict:
+    """After team cuts, move per-track labels (sorted players, rink click fixes, jersey tags) from each cut
+    track to its pieces: a team label goes to the pieces the model gave that team (the longest piece if none),
+    "other" to the longest piece, and "mixed" is dropped (the cut is the answer to it). Pool entries for a
+    cut track point at its longest piece, or the pieces that carry its label. Backups: *_before_teamcut.json."""
+    d = DATA / "games" / game_id
+    game = json.loads((d / "game.json").read_text())
+    ours = "w" if jersey == "white" else "b"
+    pieces = {}
+    for i, p in enumerate(game["parts"]):
+        tc = DATA / "out" / pathlib.Path(p["file"]).stem / "teamcut.json"
+        if tc.exists():
+            for t, v in json.loads(tc.read_text())["cuts"].items():
+                pieces[f"{i}:{t}"] = [(f"{i}:{pc['id']}", pc["cls"], pc["secs"]) for pc in v]
+
+    def targets(k, cls):
+        ps = pieces[k]
+        if cls in ("ours", "them", "ref"):
+            hit = [q for q, c, _ in ps if c == cls]
+            if hit:
+                return hit
+        return [max(ps, key=lambda x: x[2])[0]]
+
+    def backup(path):
+        b = path.with_name(path.stem + "_before_teamcut.json")
+        if not b.exists():
+            b.write_bytes(path.read_bytes())
+        return json.loads(b.read_text())
+
+    n = {"sort": 0, "fix": 0, "tags": 0, "dropped_mixed": 0}
+    sl = d / "sort" / "labels.json"
+    if sl.exists():
+        new = {}
+        for k, v in backup(sl).items():
+            if k not in pieces:
+                new[k] = v
+            elif v in ("ours", "them", "ref", "other"):
+                for q in targets(k, v):
+                    new[q] = v
+                n["sort"] += 1
+            else:
+                n["dropped_mixed"] += 1
+        sl.write_text(json.dumps(new))
+    tf = d / "rink" / "team_fix.json"
+    if tf.exists():
+        new = {}
+        for k, v in backup(tf).items():
+            if k not in pieces:
+                new[k] = v
+            else:
+                for q in targets(k, CLS_OF_FIX.get(v, "ours" if v == ours else "them")):
+                    new[q] = v
+                n["fix"] += 1
+        tf.write_text(json.dumps(new))
+    (d / "rink" / "dot_fix.json").unlink(missing_ok=True)
+    tg = d / "tags.json"
+    tags_dict = modal.Dict.from_name("pucktracker-tags", create_if_missing=True)
+    src = tags_dict.get(game_id)
+    if src is None and tg.exists():
+        src = json.loads(tg.read_text())
+    if src:
+        if not (d / "tags_before_teamcut.json").exists():
+            (d / "tags_before_teamcut.json").write_text(json.dumps(src))
+        src = json.loads((d / "tags_before_teamcut.json").read_text())
+        new = {}
+        for k, v in src.items():
+            if k not in pieces:
+                new[k] = v
+            else:
+                for q in targets(k, "other" if v == "x" else "ours"):
+                    new[q] = v
+                n["tags"] += 1
+        tg.write_text(json.dumps(new))
+        tags_dict[game_id] = new
+    pl = d / "sort" / "pool.json"
+    if pl.exists():
+        labels = json.loads(sl.read_text()) if sl.exists() else {}
+        new = []
+        for e in backup(pl):
+            k = e["track"]
+            if k not in pieces:
+                new.append(e)
+                continue
+            lab = [q for q, _, _ in pieces[k] if q in labels]
+            for q in lab or targets(k, None):
+                new.append({"track": q, "guess": e.get("guess", "ours")})
+        pl.write_text(json.dumps(new))
+    return {"cut_tracks": len(pieces), **n}
+
+
+@app.function(image=image, volumes={str(DATA): vol}, timeout=6 * 3600)
+def untangle(game_id: str, rebuild: bool = True) -> dict:
+    """Team-aware swap re-check for a game that is already processed: cut tracks where they change team,
+    carry labels over, then redo boxes, team calls, the rink view and the sort pool.
+    Re-running starts again from the original tracks (see teamcut)."""
+    d = DATA / "games" / game_id
+    vol.reload()
+    game = json.loads((d / "game.json").read_text())
+    jersey = "blue" if str(game.get("team_color", "white")).startswith("b") else "white"
+    stats = list(fn("pucktracker-teammodel", "teamcut").starmap([(game_id, i, jersey, True) for i in range(len(game["parts"]))]))
+    vol.reload()
+    mig = migrate_labels(game_id, jersey)
+    (d / "rink" / "colors.pkl").unlink(missing_ok=True)   # jersey colors are cached per track id
+    vol.commit()
+    res = {"teamcut": stats, "labels": mig}
+    if rebuild:
+        fn("pucktracker-games", "make_boxes").remote(game_id)
+        list(fn("pucktracker-teammodel", "crops").starmap([(game_id, i) for i in range(len(game["parts"]))]))
+        fn("pucktracker-teammodel", "torso").remote(game_id)
+        res["predict"] = fn("pucktracker-teammodel", "predict").remote(game_id, jersey)
+        if game.get("refs"):
+            res["rink"] = fn("pucktracker-rink", "build").remote(game_id)
+            res["pool"] = fn("pucktracker-teammodel", "make_sort_pool").remote(game_id, keep=True)
+    (d / "teamcut.json").write_text(json.dumps(res, default=str))
+    vol.commit()
+    return res
 
 
 @app.function(image=image, volumes={str(DATA): vol}, timeout=4 * 3600)

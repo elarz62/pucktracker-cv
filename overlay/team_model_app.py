@@ -373,6 +373,236 @@ def predict(game_id: str, jersey: str) -> dict:
     return {"tracks": len(pred), "split": {c: top.count(c) for c in ck["classes"]}, "guard": guard}
 
 
+CUT_P = 0.6          # a sample counts toward a team when the model is at least this sure
+CUT_RUN = 3          # samples (half a second apart) in a row before a team stretch counts
+CUT_RUN_P = 0.75     # and the stretch's average certainty
+CUT_STRICT = {"blue"}   # jerseys whose model is still weak (blue: one game of sorts, false cuts on navy kids): demand longer, surer stretches
+
+
+def team_runs(P, classes, cut_p=CUT_P, cut_run=CUT_RUN, cut_run_p=CUT_RUN_P):
+    """Confident team stretches in one track's samples: [(class, first_sample, last_sample)].
+    Only ours/them/ref count; short or weak stretches are folded into their neighbours as noise."""
+    import numpy as np
+    keep = [classes.index(c) for c in ("ours", "them", "ref") if c in classes]
+    seq = []
+    for i, p in enumerate(P):
+        c = keep[int(np.argmax(p[keep]))]
+        if p[c] >= cut_p:
+            seq.append((i, c))
+    runs = []
+    for i, c in seq:
+        if runs and runs[-1][0] == c:
+            runs[-1][2] = i
+            runs[-1][3].append(i)
+        else:
+            runs.append([c, i, i, [i]])
+    while True:
+        weak = [j for j, r in enumerate(runs) if len(r[3]) < cut_run or float(np.mean([P[i][r[0]] for i in r[3]])) < cut_run_p]
+        if not weak:
+            break
+        runs.pop(min(weak, key=lambda j: len(runs[j][3])))
+        merged = []
+        for r in runs:
+            if merged and merged[-1][0] == r[0]:
+                merged[-1][2] = r[2]
+                merged[-1][3] += r[3]
+            else:
+                merged.append(r)
+        runs = merged
+    return [(classes[r[0]], r[1], r[2]) for r in runs]
+
+
+def flip_count(P, classes, th=0.7):
+    """The step 1 swap measure: at least 2 sure ours and 2 sure them, with at most 2 changes between them."""
+    io, it = classes.index("ours"), classes.index("them")
+    s = "".join("O" if p[io] > th else "T" if p[it] > th else "" for p in P)
+    ch = sum(1 for i in range(1, len(s)) if s[i] != s[i - 1])
+    return s.count("O") >= 2 and s.count("T") >= 2 and ch <= 2
+
+
+@app.function(image=image, gpu="L4", volumes={str(DATA): vol}, cpu=8, memory=65536, timeout=3 * 3600)
+def teamcut(game_id: str, part: int, jersey: str, apply: bool = False, strict: bool = None) -> dict:
+    """Team-aware swap re-check for one game part. The tracker sometimes hands a box from one kid to another
+    when they cross; when the two kids are on different teams the track changes team partway through.
+    Look at every track twice a second with the team model, find tracks that hold one team for a while and
+    then another, and cut them at the crossing (the frame where the box overlaps another box the most).
+    The original tracks.csv / teams.csv are kept as *_before_teamcut.csv and are always the starting point,
+    so this can be re-run. Writes out/<stem>/teamcut.json (pieces per cut track) and, with apply, the new
+    tracks.csv / teams.csv. Crops around each cut go to tmp/teamcut_<game>_<part>.npz for checking by eye."""
+    import cv2
+    import numpy as np
+    import pandas as pd
+    import torch
+    import torch.nn as nn
+    vol.reload()
+    if strict is None:
+        strict = jersey in CUT_STRICT
+    prm = (0.8, 5, 0.9) if strict else (CUT_P, CUT_RUN, CUT_RUN_P)
+    game = json.loads((gdir(game_id) / "game.json").read_text())
+    p = game["parts"][part]
+    od = DATA / "out" / pathlib.Path(p["file"]).stem
+    for n in ("tracks", "teams"):
+        if not (od / f"{n}_before_teamcut.csv").exists():
+            (od / f"{n}_before_teamcut.csv").write_bytes((od / f"{n}.csv").read_bytes())
+    tr = pd.read_csv(od / "tracks_before_teamcut.csv")
+    tm = pd.read_csv(od / "teams_before_teamcut.csv")
+    cap = cv2.VideoCapture(str(DATA / "videos" / p["file"]))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 24
+    step = max(1, int(round(fps / 2)))
+    win = tr[(tr.frame >= p["start"] * fps) & (tr.frame < p["end"] * fps) & (tr.y2 - tr.y1 >= 20)]
+    want, samp = {}, {}
+    for t, g in win.groupby("track_id"):
+        g = g[~(g.frame // step).duplicated()]
+        if len(g) < 2 * prm[1]:
+            continue
+        samp[int(t)] = g.frame.values
+        for r in g.itertuples():
+            want.setdefault(int(r.frame), []).append((int(t), r.x1, r.y1, r.x2, r.y2))
+    keys, ims = [], []
+    f = -1
+    for target in sorted(want):
+        if target - f > 48:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, target)
+            f = target
+        while f < target:
+            cap.grab()
+            f += 1
+        ok, im = cap.read()
+        f += 1
+        if not ok:
+            break
+        for t, x1, y1, x2, y2 in want[target]:
+            px, py = 0.1 * (x2 - x1), 0.05 * (y2 - y1)
+            a, b = max(0, int(x1 - px)), max(0, int(y1 - py))
+            c = im[b:int(y2 + py), a:int(x2 + px)]
+            if c.size and c.shape[0] >= 16 and c.shape[1] >= 8:
+                keys.append((t, target))
+                ims.append(cv2.cvtColor(cv2.resize(c, (CW, CH), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB))
+    X = np.stack(ims)
+    dev = "cuda"
+    ck = torch.load(DATA / "models" / f"team_{jersey}.pt", map_location=dev)
+    classes = ck["classes"]
+    m = backbone().to(dev)
+    m.load_state_dict(ck["model"])
+    m.eval()
+    head = nn.Linear(768, len(classes)).to(dev)
+    head.load_state_dict(ck["head"])
+    prep = make_prep(dev)
+    out = []
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        for k in range(0, len(X), 512):
+            out.append(torch.softmax(head(m(prep(X[k:k + 512]))).float(), 1).cpu().numpy())
+    P = np.concatenate(out)
+    per = {}
+    for j, (t, fr) in enumerate(keys):
+        per.setdefault(t, []).append((fr, j))
+    byf = {fr: g for fr, g in tr.groupby("frame")}
+    next_id = int(tr.track_id.max()) + 1
+    cuts, look = {}, []
+    before = after = n_tr = 0
+    t_before = t_after = t_all = 0.0
+    for t, rows in per.items():
+        rows.sort()
+        frs = np.array([r[0] for r in rows])
+        Pt = P[[r[1] for r in rows]]
+        dur = (frs[-1] - frs[0]) / fps
+        top = classes[int(np.argmax(Pt.mean(0)))]
+        is_player = top in ("ours", "them")
+        if is_player and dur >= 2:
+            n_tr += 1
+            t_all += dur
+            if flip_count(Pt, classes):
+                before += 1
+                t_before += dur
+        runs = team_runs(Pt, classes, *prm)
+        if len(runs) < 2 or len(runs) > 4:   # one team, or flickering back and forth (unsure, leave it)
+            if is_player and dur >= 2 and flip_count(Pt, classes):
+                after += 1
+                t_after += dur
+            continue
+        bounds = []
+        for (ca, a0, a1), (cb, b0, b1) in zip(runs[:-1], runs[1:]):
+            fa, fb = int(frs[a1]), int(frs[b0])
+            best, cut = 0.05, (fa + fb + 1) // 2
+            for fr in range(fa + 1, fb + 1):
+                g = byf.get(fr)
+                if g is None:
+                    continue
+                me = g[g.track_id == t]
+                if not len(me):
+                    continue
+                x1, y1, x2, y2 = me[["x1", "y1", "x2", "y2"]].values[0]
+                o = g[g.track_id != t]
+                if not len(o):
+                    continue
+                ix = np.clip(np.minimum(x2, o.x2.values) - np.maximum(x1, o.x1.values), 0, None)
+                iy = np.clip(np.minimum(y2, o.y2.values) - np.maximum(y1, o.y1.values), 0, None)
+                inter = ix * iy
+                iou = inter / ((x2 - x1) * (y2 - y1) + (o.x2.values - o.x1.values) * (o.y2.values - o.y1.values) - inter)
+                if iou.max() > best:
+                    best, cut = float(iou.max()), fr
+            bounds.append(int(cut))
+            look.append((t, rows[max(a0, a1 - 3):a1 + 1], rows[b0:b0 + 4], ca, cb, cut, best))
+        pieces = []
+        edges = [-10 ** 9] + bounds + [10 ** 9]
+        for k, (c, a0, a1) in enumerate(runs):
+            nid = t if k == 0 else next_id
+            if k:
+                next_id += 1
+            pieces.append({"id": int(nid), "from": int(edges[k]), "to": int(edges[k + 1]), "cls": c,
+                           "secs": round(float(frs[a1] - frs[a0]) / fps, 1)})
+            ps = Pt[a0:a1 + 1]
+            if is_player and (frs[a1] - frs[a0]) / fps >= 2 and flip_count(ps, classes):
+                after += 1
+                t_after += (frs[a1] - frs[a0]) / fps
+        cuts[int(t)] = pieces
+    t_before, t_after, t_all = float(t_before), float(t_after), float(t_all)
+    res = {"part": part, "samples": len(X), "tracks_checked": len(per), "cut_tracks": len(cuts),
+           "new_pieces": sum(len(v) - 1 for v in cuts.values()), "player_tracks": n_tr,
+           "flips_before": before, "flips_after": after,
+           "flip_time_before_pct": round(100 * t_before / max(t_all, 1), 2), "flip_time_after_pct": round(100 * t_after / max(t_all, 1), 2)}
+    (od / "teamcut.json").write_text(json.dumps({"applied": bool(apply), "fps": fps, "stats": res,
+                                                  "cuts": {str(k): v for k, v in cuts.items()}}))
+    if apply:
+        tid = tr.track_id.values.copy()
+        fr = tr.frame.values
+        for t, pieces in cuts.items():
+            sel = tid == t
+            for pc in pieces[1:]:
+                tid[sel & (fr >= pc["from"]) & (fr < pc["to"])] = pc["id"]
+        tr2 = tr.copy()
+        tr2["track_id"] = tid
+        tr2.to_csv(od / "tracks.csv", index=False)
+        tmi = tm.set_index("track_id")
+        extra = []
+        for t, pieces in cuts.items():
+            if t in tmi.index:
+                for pc in pieces[1:]:
+                    r = tmi.loc[t].copy()
+                    r.name = pc["id"]
+                    extra.append(r)
+        tm2 = pd.concat([tmi, pd.DataFrame(extra)]) if extra else tmi
+        tm2.index.name = "track_id"
+        tm2.reset_index().to_csv(od / "teams.csv", index=False)
+    # crops around a sample of cuts, for checking by eye
+    rng = np.random.default_rng(part)
+    pick = rng.permutation(len(look))[:60]
+    strips, info = [], []
+    for i in pick:
+        t, ra, rb, ca, cb, cut, best = look[i]
+        a = [X[j] for _, j in ra][-4:]
+        b = [X[j] for _, j in rb][:4]
+        a = [np.zeros_like(X[0])] * (4 - len(a)) + a
+        b = b + [np.zeros_like(X[0])] * (4 - len(b))
+        strips.append(np.hstack(a + [np.full((CH, 6, 3), 255, np.uint8)] + b))
+        info.append([part, t, ca, cb, cut, round(best, 2), round(cut / fps, 1)])
+    (DATA / "tmp").mkdir(exist_ok=True)
+    if strips:
+        np.savez(DATA / "tmp" / f"teamcut_{game_id}_{part}.npz", strips=np.stack(strips), info=np.array(info, dtype=object))
+    vol.commit()
+    return res
+
+
 @app.function(image=image, volumes={str(DATA): vol}, cpu=4, memory=32768, timeout=3600)
 def torso(game_id: str) -> dict:
     """Median brightness of the middle of each player's chest, per track: dark jerseys vs white jerseys split
@@ -395,7 +625,7 @@ def torso(game_id: str) -> dict:
 
 
 @app.function(image=image, volumes={str(DATA): vol}, cpu=4, memory=16384, timeout=3600)
-def make_sort_pool(game_id: str, n: int = 600) -> dict:
+def make_sort_pool(game_id: str, n: int = 600, keep: bool = False) -> dict:
     """Players worth a hand label: tracks that became dots on the rink, not already tagged or fixed,
     mixing the model's least sure calls with its 'them' and 'ref' calls (the classes with no hand labels).
     Writes /data/games/<id>/sort/pool.json and a 3-crop thumbnail per player."""
@@ -412,7 +642,14 @@ def make_sort_pool(game_id: str, n: int = 600) -> dict:
     cnt = {}
     for i in ids:
         cnt[str(i)] = cnt.get(str(i), 0) + 1
-    cand = [k for k in on_ice if k not in tags and k not in fx and cnt.get(k, 0) >= 3]
+    sl = gdir(game_id) / "sort" / "labels.json"
+    hand = json.loads(sl.read_text()) if sl.exists() else {}
+    # keep: after a re-check rebuild, players already in the pool stay (sorted ones keep their place)
+    kept = []
+    if keep and (gdir(game_id) / "sort" / "pool.json").exists():
+        kept = [e["track"] for e in json.loads((gdir(game_id) / "sort" / "pool.json").read_text()) if cnt.get(e["track"], 0) >= 3]
+        kept = list(dict.fromkeys(kept))
+    cand = [k for k in on_ice if k not in tags and k not in fx and k not in hand and k not in kept and cnt.get(k, 0) >= 3]
     rng = np.random.default_rng(0)
     rng.shuffle(cand)
     guess = {k: CLASSES[int(np.argmax(pred[k]))] if k in pred else "ours" for k in cand}
@@ -422,8 +659,11 @@ def make_sort_pool(game_id: str, n: int = 600) -> dict:
         pick.append(k)
     for c, share in (("them", 0.3), ("ref", 0.2), ("ours", 0.15)):
         pick += [k for k in cand if guess[k] == c and k not in pick][: int(n * share)]
-    pick = list(dict.fromkeys(pick))[:n]
+    pick = list(dict.fromkeys(pick))[:max(0, n - len(kept))]
     rng.shuffle(pick)
+    pick = kept + pick
+    for k in kept:
+        guess[k] = CLASSES[int(np.argmax(pred[k]))] if k in pred else "ours"
     out = gdir(game_id) / "sort"
     out.mkdir(parents=True, exist_ok=True)
     order = np.argsort(ids, kind="stable")
