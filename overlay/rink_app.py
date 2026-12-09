@@ -774,7 +774,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     gfp = DATA / "games" / game_id / "rink" / "goalie_fix.json"
     not_goalie = set(json.loads(gfp.read_text())) if gfp.exists() else set()   # "Not a goalie" clicks, per track
     for k_, s_ in enumerate(segs):
-        inc = (np.abs(s_["X"]) > g - 7) & (np.abs(s_["Y"]) < 9)
+        inc = (np.abs(s_["X"]) > g - 7) & (np.abs(s_["Y"]) < 12)   # 12 ft: goalies hug the posts and the far side maps a few feet off (Dec 5)
         if s_["team"] in ("w", "b") and inc.any():
             w_ = 5.0 if s_["key"] in fixes else 1.0
             for t_, x_ in zip(s_["t"][inc][::3], s_["X"][inc][::3]):
@@ -949,7 +949,9 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             a_ = gtime.setdefault(dot[k], [0.0, 0.0])
             a_[0] += d_
             a_[1] += d_ if s_["key"] in goalie_keys else 0.0
-    goalie_dots = sorted(int(d_) for d_, (tot, gl) in gtime.items() if tot > 0 and gl / tot >= 0.5)
+    # a dot can carry a skating stretch before it settles in the net (Dec 5 dot 218: 16 s skating, 13 s in the crease);
+    # the G is only drawn during crease pieces (goalie_spans), so 3 s of crease time is enough
+    goalie_dots = sorted(int(d_) for d_, (tot, gl) in gtime.items() if tot > 0 and (gl / tot >= 0.5 or gl >= 3.0))
     # A goalie dot can be linked onto a skater's track later (Eric 2026-12-09: a G at center ice), so the page
     # draws the G only while the dot is on one of its crease track pieces.
     gspans = {}
