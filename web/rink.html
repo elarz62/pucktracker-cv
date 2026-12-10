@@ -456,6 +456,10 @@ rcan.addEventListener('contextmenu',e=>{const p=rinkPt(e), d=nearest(placed.map(
   if(tool==='pen'||tool==='arrow'){e.preventDefault(); showPenMenu(e)}});
 /* pen color: right-click Pen, Arrow, or the rink while drawing */
 const PENS=[['#f2b705','Yellow'],['#1f5fd6','Blue'],['#d62828','Red']];
+/* remember the view switches between visits and pages (Eric 2026-12-10) */
+['oLines','oCam','oTrail','oHeld','oDots','oBoxes'].forEach(id=>{const el=document.getElementById(id); if(!el) return;
+  try{const v=localStorage.getItem('view:'+id); if(v!==null) el.checked=v==='1'}catch(_){}
+  el.addEventListener('change',()=>{try{localStorage.setItem('view:'+id,el.checked?'1':'0')}catch(_){}})});
 let PENC=PENS[0][0]; try{const v=localStorage.getItem('penColor'); if(PENS.some(q=>q[0]===v)) PENC=v}catch(_){}
 function paintSw(){document.querySelectorAll('.pensw').forEach(el=>el.style.background=PENC)} paintSw();
 function showPenMenu(e){
