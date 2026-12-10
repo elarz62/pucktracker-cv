@@ -222,9 +222,14 @@ def web():
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     key = os.environ["VIEW_KEY"]
     keys = {key, os.environ.get("RINK_KEY") or key}
+    # server-to-server key for the hosted app (Replit), sent as the X-PT-Key header; set by attaching a Modal
+    # secret that holds API_KEY (see docs/replit/README.md)
+    api_key = os.environ.get("API_KEY")
     games_src = pathlib.Path("/root/games")
 
     def check(req: Request):
+        if api_key and req.headers.get("x-pt-key") == api_key:
+            return
         if req.cookies.get("pt") not in keys and req.query_params.get("k") not in keys:
             raise HTTPException(401, "Open the link you were given.")
 
