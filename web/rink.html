@@ -1,0 +1,706 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PuckTracker Rink View</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: broadcast-booth split. Video left, rink right, one transport bar under both. */
+:root{
+  --bg:#eef1f4; --panel:#ffffff; --fg:#17202a; --muted:#5b6774; --line:#d5dbe2;
+  --accent:#1f5fae; --ice:#f7fafc; --rinkline:#b8c2cc; --red:#d0312d; --blue:#2c5fb8;
+  --us:#ffffff; --usring:#17202a; --them:#2f6fe0; --ref:#1f9d55; --pen:#f2b705;
+  --display:"Barlow Condensed","Arial Narrow",sans-serif; --body:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#10151b; --panel:#18202a; --fg:#e8edf2; --muted:#9aa7b4; --line:#2a3441; --accent:#6aa5f0;
+  --ice:#e9eef3; --rinkline:#aab6c2; color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10151b; --panel:#18202a; --fg:#e8edf2; --muted:#9aa7b4; --line:#2a3441; --accent:#6aa5f0; --ice:#e9eef3; --rinkline:#aab6c2; color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px;line-height:1.5}
+.wrap{max-width:1500px;margin:0 auto;padding-block:20px 40px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:16px}
+header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:12px}
+h1{font-family:var(--display);font-weight:700;font-size:2rem;letter-spacing:.02em;margin:0;text-transform:uppercase}
+.sub{color:var(--muted);margin:0}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tabs button,.tool{font:500 14px var(--body);border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:6px 12px;border-radius:6px;cursor:pointer}
+.tabs button[aria-pressed="true"],.tool[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.stage{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:900px){.stage{grid-template-columns:minmax(0,1fr)}}
+.pane{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;display:grid;gap:8px;min-width:0}
+.pane h2{font-family:var(--display);font-size:1.05rem;letter-spacing:.08em;text-transform:uppercase;margin:0;color:var(--muted);display:flex;justify-content:space-between;gap:8px}
+.vidbox{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:4px;overflow:hidden;max-width:100%}
+.vidbox video,.vidbox canvas{position:absolute;inset:0;width:100%;height:100%}
+.rinkbox{position:relative;width:100%;aspect-ratio:2.25/1;max-width:100%}
+.rinkbox canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.transport{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.transport .skip{font:600 14px var(--body);padding:8px 10px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--fg);cursor:pointer;white-space:nowrap}
+.transport .play{font:600 15px var(--body);width:88px;padding:8px 0;border-radius:6px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+#scrub{flex:1 1 260px;min-width:0;accent-color:var(--accent)}
+.clock{font-family:var(--mono);font-variant-numeric:tabular-nums;color:var(--muted);min-width:96px}
+.opts{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--muted);font-size:14px}
+.opts label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted);align-items:center}
+.fixmenu{position:absolute;z-index:20;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:6px;display:flex;flex-direction:column;gap:2px;min-width:150px}
+.fixmenu[hidden]{display:none}
+.pensw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:6px;vertical-align:middle;border:1px solid rgba(0,0,0,.25)}
+.fixmenu .pc{display:flex;align-items:center;gap:8px}
+.fixmenu .pc i{width:14px;height:14px;border-radius:50%;border:1px solid rgba(0,0,0,.25)}
+.fixmenu .fm-h{font:600 12px var(--body);color:var(--muted);padding:2px 8px 4px}
+.fixmenu button{font:500 14px var(--body);text-align:left;border:0;background:none;color:var(--fg);padding:6px 8px;border-radius:5px;cursor:pointer}
+.fixmenu button:hover{background:var(--bg)}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:-1px;margin-right:4px}
+.tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.notes{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 18px;display:grid;gap:8px}
+.notes h3{font-family:var(--display);text-transform:uppercase;letter-spacing:.06em;margin:0;font-size:1.15rem}
+.notes p,.notes li{max-width:75ch;margin:0}
+.notes ul{margin:0;padding-left:20px;display:grid;gap:4px}
+.rec{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;gap:8px}
+.rec .row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.rec h2{font-family:var(--display);font-size:1.05rem;letter-spacing:.08em;text-transform:uppercase;margin:0;color:var(--muted)}
+.recbtn{font:600 15px var(--body);padding:8px 14px;border-radius:6px;border:0;background:#c62828;color:#fff;cursor:pointer;display:flex;gap:8px;align-items:center}
+.recbtn::before{content:"";width:11px;height:11px;border-radius:50%;background:#fff}
+.recbtn.on::before{border-radius:2px}
+.recbtn.on{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.75}}
+@media (prefers-reduced-motion:reduce){.recbtn.on{animation:none}}
+.rec .tool:disabled,.recbtn:disabled{opacity:.5;cursor:default}
+.cliplist{display:flex;flex-wrap:wrap;gap:6px;font-size:13px}
+.cliplist .clip{display:inline-flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:3px 4px 3px 10px;background:var(--bg)}
+.cliplist .clip button{font:500 13px var(--body);border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:5px;padding:2px 8px;cursor:pointer}
+.cliplist .clip button[data-a=del]{color:#c62828}
+.recclock{font-family:var(--mono);font-variant-numeric:tabular-nums;color:#c62828;min-width:70px}
+.rec kbd{font:500 11px var(--mono);border:1px solid currentColor;border-radius:3px;padding:0 4px;margin-left:4px;opacity:.7}
+.addbtn{font:600 14px var(--body);border:1px dashed var(--accent);background:none;color:var(--accent);padding:6px 12px;border-radius:6px;cursor:pointer}
+.proc{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:12px 16px;display:grid;gap:6px}
+.proc[hidden]{display:none}
+.proc h3{margin:0;font-family:var(--display);text-transform:uppercase;letter-spacing:.06em;font-size:1.15rem}
+.proc ol{margin:0;padding-left:22px;display:grid;gap:2px}
+.proc li[data-s="done"]{color:var(--muted)} .proc li[data-s="running"]{font-weight:600} .proc li[data-s="failed"]{color:#c62828}
+.proc li .n{color:var(--muted);font-weight:400;font-size:13px}
+dialog.add{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--fg);padding:0;width:min(1100px,calc(100vw - 24px));max-height:calc(100vh - 24px)}
+dialog.add::backdrop{background:rgba(10,15,20,.55)}
+.add form{display:grid;gap:14px;padding:18px 20px}
+.add h2{font-family:var(--display);text-transform:uppercase;letter-spacing:.04em;margin:0;font-size:1.6rem}
+.add .fields{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:end}
+.add label.f{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.add input[type=date],.add input[type=text],.add select{font:500 15px var(--body);padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+.add .seg{display:flex;gap:0}
+.add .seg button{font:500 14px var(--body);border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:7px 14px;cursor:pointer}
+.add .seg button:first-child{border-radius:6px 0 0 6px} .add .seg button:last-child{border-radius:0 6px 6px 0;border-left:0}
+.add .seg button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+.vids{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.vcard{border:1px solid var(--line);border-radius:8px;padding:10px;display:grid;gap:8px;background:var(--bg);min-width:0}
+.vcard video{width:100%;aspect-ratio:16/9;background:#000;border-radius:4px}
+.vcard .hd{display:flex;justify-content:space-between;gap:8px;align-items:baseline;font-size:13px}
+.vcard .hd b{font-size:14px} .vcard .nm{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vcard .nudge{display:flex;gap:4px;flex-wrap:wrap}
+.vcard .nudge button,.vcard .mk button,.vcard .ord button{font:500 13px var(--body);border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:4px 8px;border-radius:5px;cursor:pointer}
+.vcard .mk{display:grid;gap:6px}
+.vcard .mk .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.vcard .mk input{font:500 14px var(--mono);width:84px;padding:4px 6px;border:1px solid var(--line);border-radius:5px;background:var(--panel);color:var(--fg)}
+.vcard .mk .lbl{font-size:13px;font-weight:600;min-width:40px}
+.vcard .whole{font-size:13px;color:var(--muted)}
+.vcard .clockt{font:500 12px var(--mono);color:var(--muted)}
+.vcard .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden} .vcard .bar i{display:block;height:100%;background:var(--accent);width:0}
+.drop{border:2px dashed var(--line);border-radius:8px;padding:18px;text-align:center;color:var(--muted);cursor:pointer}
+.drop.over{border-color:var(--accent);color:var(--accent)}
+.add .foot{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:12px}
+.add .go{font:600 15px var(--body);padding:9px 18px;border-radius:6px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+.add .go:disabled{opacity:.5;cursor:default}
+.add .err{color:#c62828;font-size:14px}
+.train{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;gap:6px;font-size:14px;background:var(--bg)}
+.train[hidden]{display:none}
+.train .hd{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
+.train b{font-family:var(--display);text-transform:uppercase;letter-spacing:.06em;font-size:1rem}
+.pbar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+.pbar i{display:block;height:100%;width:0;background:var(--accent);transition:width .6s ease}
+.pbar.run i{background:repeating-linear-gradient(45deg,var(--accent) 0 10px,color-mix(in srgb,var(--accent) 75%,#fff) 10px 20px);background-size:28px 28px;animation:barmove 1s linear infinite}
+@keyframes barmove{to{background-position:28px 0}}
+@media (prefers-reduced-motion:reduce){.pbar.run i{animation:none}}
+.train .counts{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted)}
+.train .counts span b{font-family:var(--mono);font-size:13px;letter-spacing:0;color:var(--fg);text-transform:none}
+.status{font-size:13px;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style></head><body>
+
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Rink View</h1>
+      <p class="sub">Full game. Dots are each player's skates mapped from the camera to the ice, colored by jersey only. Faded dots are held in place for a moment after the tracker loses a player.</p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><div class="tabs" id="tabs" role="group" aria-label="Game"></div><button class="addbtn" id="addGame">+ Add game</button></div>
+  </header>
+
+  <section class="proc" id="proc" hidden></section>
+
+  <div class="stage">
+    <section class="pane">
+      <h2><span>Game video</span><span id="gameName"></span></h2>
+      <div class="vidbox">
+        <video id="vid" muted playsinline preload="auto"></video>
+        <canvas id="vcan"></canvas>
+      </div>
+    </section>
+    <section class="pane">
+      <h2><span>Bird's-eye rink</span><span class="status" id="count"></span></h2>
+      <div class="rinkbox"><canvas id="rcan"></canvas></div>
+      <div class="legend">
+        <span><span class="dot" style="background:var(--us);box-shadow:0 0 0 2px var(--usring)"></span>White jerseys</span>
+        <span><span class="dot" style="background:var(--them)"></span>Blue jerseys</span>
+        <span><span class="dot" style="background:var(--ref)"></span>Referees</span>
+        <span><span class="dot" style="background:rgba(31,95,174,.18);border-radius:2px"></span>What the camera sees</span>
+      </div>
+      <div class="tools" aria-label="Drawing tools">
+        <button class="tool" id="tPen" aria-pressed="false" title="Right-click to pick a color">Pen<span class="pensw"></span></button>
+        <button class="tool" id="tArrow" aria-pressed="false" title="Right-click to pick a color">Arrow<span class="pensw"></span></button>
+        <button class="tool" id="tW" aria-pressed="false">+ White dot</button>
+        <button class="tool" id="tB" aria-pressed="false">+ Blue dot</button>
+        <button class="tool" id="tP" aria-pressed="false">+ Puck</button>
+        <button class="tool" id="tClear">Clear drawings</button>
+        <a class="tool" id="sortLink" href="/sort" style="text-decoration:none">Sort players</a>
+        <a class="tool" id="coachLink" href="/coach" style="text-decoration:none">Coaching moments</a>
+        <button class="tool" id="tRelearn" title="Retrain the team-color model with every fix so far">Relearn colors</button>
+        <span class="status" id="learnState"></span>
+      </div>
+      <div class="train" id="trainBox" hidden aria-live="polite"></div>
+      <div class="tools">
+        <span class="status">Drawing pauses the video. Drag a placed dot to move it, right-click to remove it. Click a tracked dot to fix its team.</span>
+      </div>
+    </section>
+  </div>
+
+  <div class="transport">
+    <button class="skip" id="back10" aria-label="Back 10 seconds">&#8634; 10s</button><button class="skip" id="back1" aria-label="Back 1 second" title="Back 1 second (comma key)">&#8634; 1s</button><button class="play" id="play">Play</button><button class="skip" id="fwd10" aria-label="Forward 10 seconds">10s &#8635;</button>
+    <input type="range" id="scrub" min="0" max="3600" step="0.01" value="0" aria-label="Seek">
+    <span class="clock" id="clock">0:00 / 0:00</span>
+    <div class="opts">
+      <label><input type="checkbox" id="oLines" checked> Rink lines on video</label>
+      <label><input type="checkbox" id="oCam" checked> Camera view</label>
+      <label><input type="checkbox" id="oTrail" checked> 3 s trails</label>
+      <label><input type="checkbox" id="oSlow"> Half speed</label>
+      <label><input type="checkbox" id="oHeld" checked> Hold lost dots</label>
+      <label><input type="checkbox" id="oDots" checked> Tracked dots</label>
+      <label><input type="checkbox" id="oBoxes" checked> Boxes on video</label>
+    </div>
+  </div>
+
+  <section class="rec" aria-label="Record">
+    <h2>Record with voice</h2>
+    <div class="row">
+      <div class="tabs" role="group" aria-label="What to record">
+        <button id="rmBoth" aria-pressed="true">Video + rink <kbd>1</kbd></button><button id="rmVid" aria-pressed="false">Video only <kbd>2</kbd></button><button id="rmRink" aria-pressed="false">Rink only <kbd>3</kbd></button>
+      </div>
+      <label class="status" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="rMic" checked> Voice</label>
+      <button class="recbtn" id="recBtn">Record clip</button>
+      <span class="recclock" id="recClock"></span>
+      <button class="tool" id="recSave" disabled>Save all clips as one video</button>
+      <button class="tool" id="recDiscard" disabled>Start over</button>
+    </div>
+    <div class="cliplist" id="clipList"></div>
+    <p class="status" id="recState">Press Record clip (or R) to start talking, press it again to stop. Switch between Video + rink, Video only and Rink only any time, even mid-clip (keys 1, 2, 3). "Save all clips as one video" joins them in order and downloads one file. Drawings and placed dots are included. If you delete a clip, saving replays the kept clips to join them, which takes as long as the clips.</p>
+  </section>
+
+  <section class="notes" id="notes"></section>
+</div>
+
+<dialog class="add" id="addDlg">
+  <form method="dialog" id="addForm">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><h2>Add a game</h2><button type="button" class="tool" id="addClose">Close</button></div>
+    <div class="drop" id="drop" tabindex="0">Choose or drop up to 3 game videos, in order. <u>Choose videos</u><input type="file" id="addFiles" accept="video/*" multiple hidden></div>
+    <div class="vids" id="vids"></div>
+    <div class="fields">
+      <label class="f">Game date<input type="date" id="aDate" required></label>
+      <label class="f">Opponent (optional)<input type="text" id="aOpp" placeholder="e.g. Bruins 10U" maxlength="60"></label>
+      <div class="f" style="display:grid;gap:4px;font-size:13px;color:var(--muted)">Our jersey<div class="seg" role="group" aria-label="Our jersey"><button type="button" data-j="white" aria-pressed="false">White</button><button type="button" data-j="blue" aria-pressed="false">Blue</button></div></div>
+      <label class="f">Rink<select id="aRink"></select></label>
+    </div>
+    <div class="foot">
+      <span class="status" id="aSum">Add a video to start.</span>
+      <span class="err" id="aErr"></span>
+      <button type="button" class="go" id="aGo" disabled>Upload and process</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+let GOALIES=new Set(), GSPANS={};
+function gScore(id,t,x){if(!GOALIES.has(id)||DOTFIX['ng:'+id]||Math.abs(x)<60) return 0; const sp=GSPANS[id]; if(!sp) return 0.5; let b=0; for(const q of sp) if(t>=q[0]-1&&t<=q[1]+1) b=Math.max(b,q[2]||0.5); return b}
+let GNOW=new Set();   // one G per net: the dot most likely to be that net's goalie right now
+function pickGoalies(ps,t){GNOW=new Set(); for(const side of [-1,1]){let best=null,bs=0; for(const p of ps){if(Math.sign(p[1])!==side) continue; const s=gScore(p[0],t,p[1]); if(s>bs){bs=s;best=p[0]}} if(best!==null) GNOW.add(best)}}
+function isGoalie(id){return GNOW.has(id)}
+const params=new URLSearchParams(location.search);
+let START_T=+(params.get('t')||0);   // ?t= seconds: open the game at that moment (links from the coaching page)
+let GAME=params.get('game')||'2026-09-26';
+const vid=document.getElementById('vid'), vcan=document.getElementById('vcan'), rcan=document.getElementById('rcan');
+const scrub=document.getElementById('scrub'), clock=document.getElementById('clock'), playBtn=document.getElementById('play');
+let META=null, MIN={}, pending={}, tool=null, drawings=[], cur=null, DOTFIX={}, placed=[], dragging=null;
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function fmt(t){t=Math.max(0,t||0);const m=Math.floor(t/60),s=Math.floor(t%60);return `${m}:${String(s).padStart(2,'0')}`}
+document.getElementById('notes').innerHTML=`<h3>How to read it</h3>
+<ul>
+<li><b>Solid dots</b> are seen by the tracker in this frame. <b>Faded dots</b> are held: either bridging a short dropout until the same player is picked up again nearby (up to 1.5 s), or parked at the last spot for 1 s after the player is lost.</li>
+<li><b>Fake dots removed:</b> flickers shorter than 0.6 s are dropped, and no more than 8 dots per team are shown, and a second box the tracker puts on part of the same kid is dropped. Two dots are merged only when they sit on top of each other for a full second or more, so players crossing stay separate.</li>
+<li><b>Boxes on video</b> show what the tracker sees, in the dot's color, with the dot's number. Hover a box or a dot to light up its partner. Click a box to fix its team or mark a fan as "Not a player".</li>
+<li><b>Wrong color?</b> Pause and click the dot, then pick the right team, or "Not a player" for a coach or fan. The fix applies to that dot for the whole game and is saved.</li>
+<li><b>Teaching:</b> use + White dot, + Blue dot and + Puck to place your own markers, drag them around, and turn off "Tracked dots" for a clean board.</li>
+<li><b>When the camera can't be matched to the rink lines</b> (fast pans, faceoffs right under the camera) the dots disappear and the rink says so, instead of guessing.</li>
+<li><b>Accuracy</b> (measured on Sep 26): about 1 ft on the near side and center ice, 2 to 4 ft front to back along the far boards, and end-zone distances are stretched to a standard rink. Turn on "Rink lines on video" to check the fit at any moment.</li>
+</ul>`;
+async function getMin(m){
+  if(MIN[m]||pending[m]||m<0||!META||m>=META.minutes) return MIN[m];
+  pending[m]=fetch(`/api/games/${GAME}/rink/${m}?b=${META.built||0}`).then(r=>r.ok?r.json():null).then(d=>{
+    if(d){d.times=d.frames.map(f=>f[0]); d.maps=d.frames.map(f=>{const mp=new Map(); for(const p of f[1]) mp.set(p[0],p); return mp});}
+    MIN[m]=d||{times:[],maps:[],cam_t:[],H:[],foot:[],good:[]}; delete pending[m]; draw(); return MIN[m]});
+  return null;
+}
+async function loadGame(id){
+  GAME=id; MIN={}; drawings=[]; placed=[]; DOTFIX={};
+  fetch(`/api/games/${id}/rink/dotfix`).then(r=>r.ok?r.json():{}).then(d=>{DOTFIX=d||{}; draw()});
+  document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===id));
+  document.getElementById('sortLink').href=`/sort?game=${encodeURIComponent(id)}`; document.getElementById('coachLink').href=`/coach?game=${encodeURIComponent(id)}`; history.replaceState(null,'',`/rink?game=${encodeURIComponent(id)}`);
+  document.getElementById('gameName').textContent=GAMES[id]?.title||id; document.getElementById('learnState').textContent='';
+  const st=GAMES[id]&&GAMES[id].status? await showProc(id) : (document.getElementById('proc').hidden=true, null);
+  if(st&&st.state!=='done'){META=null; document.getElementById('count').textContent='Processing'; vid.removeAttribute('src'); vid.load(); draw(); return}
+  const r=await fetch(`/api/games/${id}/rink/meta?v=${Date.now()}`);
+  if(!r.ok){META=null; document.getElementById('count').textContent='Rink view not built for this game yet'; vid.removeAttribute('src'); vid.load(); draw(); return}
+  vid.removeAttribute('src'); vid.load();   // close the old game's stream before opening the new one
+  META=await r.json(); GOALIES=new Set(META.goalies||[]); GSPANS=META.goalie_spans||{}; vid.src=`/video/${id}/master.mp4`; scrub.max=META.duration;
+  if(START_T>0){const t0=START_T; START_T=0; vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t0; draw()},{once:true})}
+  getMin(0); draw(); showLearn(); showTraining(id);
+}
+async function showLearn(){const el=document.getElementById('learnState'); try{const r=await fetch(`/api/games/${GAME}/rink/learn?v=${Date.now()}`); if(!r.ok){el.textContent='';return} const L=await r.json();
+  el.textContent=`Team model: learned from ${L.fixes} of your fixes and ${L.tags} jersey tags`+(L.learned_right_pct?`, our players colored right ${L.rules_right_pct}% → ${L.learned_right_pct}%.`:'.')}catch(_){el.textContent=''}}
+document.getElementById('tRelearn').onclick=async()=>{const btn=document.getElementById('tRelearn'), el=document.getElementById('learnState'); const before=META&&META.built;
+  btn.disabled=true; el.textContent='Relearning colors from your fixes… about a minute.';
+  try{const r=await fetch(`/api/games/${GAME}/rink/relearn`,{method:'POST'}); if(!r.ok) throw 0}catch(_){el.textContent='Could not start relearning. Try again.'; btn.disabled=false; return}
+  const t0=Date.now(); const poll=async()=>{ if(Date.now()-t0>8*60e3){el.textContent='Still working. Reload the page in a few minutes.'; btn.disabled=false; return}
+    try{const m=await (await fetch(`/api/games/${GAME}/rink/meta?v=${Date.now()}`)).json(); if(m.built&&m.built!==before){const t=vid.currentTime; await loadGame(GAME); vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true}); btn.disabled=false; return}}catch(_){}
+    setTimeout(poll,10000)}; setTimeout(poll,20000)};
+let GAMES={};
+async function loadTabs(){ const gs=await (await fetch('/api/games')).json(); const tabs=document.getElementById('tabs'); tabs.innerHTML=''; GAMES={};
+  for(const g of gs){GAMES[g.id]=g; const b=document.createElement('button'); b.textContent=(g.title||g.id)+(g.ready?'':g.status&&g.status.state==='failed'?' (failed)':' (processing)'); b.dataset.id=g.id; b.onclick=()=>loadGame(g.id); b.setAttribute('aria-pressed',g.id===GAME); tabs.appendChild(b)} }
+loadTabs().then(()=>loadGame(GAMES[GAME]?GAME:Object.keys(GAMES)[0]||GAME));
+let procTimer=0;
+async function showProc(id){ clearTimeout(procTimer); const el=document.getElementById('proc');
+  let st=null; try{st=await (await fetch(`/api/games/${id}/status?v=${Date.now()}`)).json()}catch(_){}
+  if(GAME!==id) return;
+  if(!st||st.state==='done'){ el.hidden=!(st&&st.notes&&st.notes.length); if(st&&st.notes&&st.notes.length) el.innerHTML=`<h3>Game added</h3>${st.notes.map(n=>`<p class="status">${n}</p>`).join('')}`; return st }
+  const steps=(st.steps||[]).map(s=>`<li data-s="${s.state}">${s.label}${s.state==='done'?' ✓':s.state==='running'?' …':s.state==='skipped'?' (skipped)':s.state==='failed'?' (failed)':''}${s.note?` <span class="n">${s.note}</span>`:''}</li>`).join('');
+  const mins=st.started?Math.round((Date.now()/1000-st.started)/60):0;
+  const W={track:55,master:0,boxes:5,teams:10,rink:25,sort:5}; let pct=0;
+  for(const s of st.steps||[]){ const w=W[s.key]??5; if(s.state==='done'||s.state==='skipped') pct+=w; else if(s.state==='running') pct+=w*(s.key==='track'?Math.min(0.9,mins/40):0.4) }
+  pct=Math.round(Math.min(99,pct));
+  el.hidden=false; el.innerHTML=st.state==='failed'?`<h3>Processing stopped</h3><ol>${steps}</ol><p class="status">Something went wrong: ${String(st.error||'').replace(/</g,'&lt;').slice(0,300)}. Ask Claude to look at it; your videos are saved.</p>`
+    :`<h3>Processing this game · ${pct}%</h3><div class="pbar run" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${Math.max(3,pct)}%"></i></div><ol>${steps}</ol><p class="status">${st.state==='queued'?'Starting…':`Running for ${mins} min.`} A full game usually takes about an hour. You can close this page; the game will be ready here when it finishes.</p>`;
+  if(st.state!=='failed') procTimer=setTimeout(async()=>{const s2=await showProc(id); if(s2&&s2.state==='done'&&GAME===id){await loadTabs(); loadGame(id)}},30000);
+  return st }
+const STD={W:42.5,blue:25,doty:22,goal:89};
+/* ---------- rink geometry (feet, origin center ice, +y far boards) ---------- */
+function rinkShapes(d){
+  const W=d.W, L=d.goal+11, R=Math.min(28, W), b=d.blue, g=d.goal, dy=d.doty;
+  return {W,L,R,b,g,dy,nz:b-5,ez:g-20};
+}
+function sizeCanvas(c){const r=c.getBoundingClientRect(),k=window.devicePixelRatio||1;
+  if(c.width!==Math.round(r.width*k)||c.height!==Math.round(r.height*k)){c.width=Math.round(r.width*k);c.height=Math.round(r.height*k)}
+  return {w:c.width,h:c.height,k}}
+
+function rinkXf(w,h,s){ // rink ft -> canvas px
+  const pad=10*(window.devicePixelRatio||1);
+  const sc=Math.min((w-2*pad)/(2*s.L),(h-2*pad)/(2*s.W));
+  const cx=w/2, cy=h/2;
+  return {sc, f:(x,y)=>[cx+x*sc, cy-y*sc], inv:(px,py)=>[(px-cx)/sc,(cy-py)/sc]};
+}
+function roundRect(ctx,X,s){
+  const [x0,y0]=X.f(-s.L,s.W); ctx.beginPath(); ctx.roundRect(x0,y0,2*s.L*X.sc,2*s.W*X.sc,s.R*X.sc);
+}
+function drawRink(ctx,X,s,k){
+  ctx.save(); roundRect(ctx,X,s); ctx.fillStyle=css('--ice'); ctx.fill(); ctx.clip();
+  const line=(x1,y1,x2,y2,c,w)=>{ctx.beginPath();const a=X.f(x1,y1),b=X.f(x2,y2);ctx.moveTo(...a);ctx.lineTo(...b);ctx.strokeStyle=c;ctx.lineWidth=w;ctx.stroke()};
+  const circ=(x,y,r,c,w,fill)=>{ctx.beginPath();const a=X.f(x,y);ctx.arc(a[0],a[1],r*X.sc,0,7);if(fill){ctx.fillStyle=c;ctx.fill()}else{ctx.strokeStyle=c;ctx.lineWidth=w;ctx.stroke()}};
+  const red=css('--red'), blue=css('--blue');
+  line(0,-s.W,0,s.W,red,1*X.sc); line(s.b,-s.W,s.b,s.W,blue,1*X.sc); line(-s.b,-s.W,-s.b,s.W,blue,1*X.sc);
+  line(s.g,-s.W,s.g,s.W,red,.35*X.sc); line(-s.g,-s.W,-s.g,s.W,red,.35*X.sc);
+  circ(0,0,15,blue,.3*X.sc); circ(0,0,.6,blue,0,true);
+  for(const sx of[-1,1])for(const sy of[-1,1]){circ(sx*s.ez,sy*s.dy,15,red,.3*X.sc);circ(sx*s.ez,sy*s.dy,1,red,0,true);circ(sx*s.nz,sy*s.dy,1,red,0,true)}
+  ctx.beginPath();const c0=X.f(0,-s.W);ctx.arc(c0[0],c0[1],10*X.sc,Math.PI,0);ctx.strokeStyle=red;ctx.lineWidth=.3*X.sc;ctx.stroke();
+  for(const sx of[-1,1]){ctx.beginPath();const a=X.f(sx*s.g,0);ctx.arc(a[0],a[1],6*X.sc,sx>0?Math.PI/2:-Math.PI/2,sx>0?3*Math.PI/2:Math.PI/2);ctx.fillStyle='rgba(80,150,230,.25)';ctx.fill()}
+  ctx.restore();
+  roundRect(ctx,X,s); ctx.strokeStyle=css('--rinkline'); ctx.lineWidth=2*k; ctx.stroke();
+}
+
+
+function idxIn(arr,t){let lo=0,hi=arr.length-1;if(hi<0)return -1;if(t<=arr[0])return 0;while(hi-lo>1){const m=(lo+hi)>>1;if(arr[m]<=t)lo=m;else hi=m}return lo}
+function playersAt(t){
+  const D=MIN[Math.floor(t/60)]; if(!D||!D.times.length) return [];
+  const i=idxIn(D.times,t), j=Math.min(i+1,D.times.length-1), a=D.maps[i], b=D.maps[j], out=[];
+  if(Math.abs(t-D.times[i])>0.25 && Math.abs(t-D.times[j])>0.25) return out;
+  const span=D.times[j]-D.times[i], u=span>0?Math.min(1,Math.max(0,(t-D.times[i])/span)):0;
+  for(const [id,p] of a){const q=b.get(id), tm=DOTFIX[id]||p[3]; if(tm==='x') continue;
+    const L=(x,y)=>x+(y-x)*u;
+    const box=p.length>=9?(q&&q.length>=9?[L(p[5],q[5]),L(p[6],q[6]),L(p[7],q[7]),L(p[8],q[8])]:p.slice(5,9)):null;
+    out.push(q?[id,L(p[1],q[1]),L(p[2],q[2]),tm,p[4],box]:[id,p[1],p[2],tm,p[4],box])}
+  return out;
+}
+function trailFor(t,secs){const tr=new Map(); for(const m of new Set([Math.floor((t-secs)/60),Math.floor(t/60)])){const D=MIN[m]; if(!D||!D.times.length) continue;
+  const i0=idxIn(D.times,t-secs), i1=idxIn(D.times,t); for(let i=Math.max(i0,0);i<=i1;i++){ if(D.times[i]<t-secs||D.times[i]>t) continue; for(const [id,p] of D.maps[i]){ const tm=DOTFIX[id]||p[3]; if(tm==='x') continue; if(!tr.has(id)) tr.set(id,[]); tr.get(id).push([p[1],p[2],tm]) }}} return tr}
+function camAt(t){const D=MIN[Math.floor(t/60)]; if(!D||!D.cam_t.length) return null; const i=idxIn(D.cam_t,t); return {H:D.H[i],foot:D.foot[i],good:D.good[i]}}
+const teamColor=c=>c==='w'?css('--us'):c==='b'?css('--them'):c==='r'?css('--ref'):'#9aa3ad';
+function applyH(H,x,y){const X=H[0]*x+H[1]*y+H[2],Y=H[3]*x+H[4]*y+H[5],Z=H[6]*x+H[7]*y+H[8];if(Z<=0)return null;let u=(X/Z-960)/960,v=(Y/Z-540)/960;const k=META.k1||0,k2=META.k2||0,q=u*u+v*v; if(q>2.2||1+3*k*q+5*k2*q*q<=0.05)return null; const r=1+k*q+k2*q*q;return [u*r*960+960,v*r*960+540]}
+// Phones and iPads (2026-12-09): draw for the frame actually on screen (requestVideoFrameCallback gives its time;
+// currentTime can run a few frames ahead on iOS), and never move the slider under a finger that is dragging it.
+let FRAME_T=null, SCRUBBING=false;
+function shownTime(){return (!vid.paused&&!vid.seeking&&FRAME_T!=null)?FRAME_T:(vid.currentTime||0)}
+function draw(){
+  const t=shownTime();
+  if(!SCRUBBING) scrub.value=t; clock.textContent=`${fmt(t)} / ${fmt(META?META.duration:0)}`;
+  const s=rinkShapes(STD);
+  const R=sizeCanvas(rcan), ctx=rcan.getContext('2d'); ctx.clearRect(0,0,R.w,R.h);
+  const X=rinkXf(R.w,R.h,s); drawRink(ctx,X,s,R.k);
+  const V=sizeCanvas(vcan), vc=vcan.getContext('2d'); vc.clearRect(0,0,V.w,V.h);
+  if(!META) return;
+  const m=Math.floor(t/60); getMin(m); if(t%60>45) getMin(m+1);
+  const cam=camAt(t); const okMap=cam&&cam.good;
+  if(okMap&&document.getElementById('oCam').checked&&cam.foot&&cam.foot.length>2){
+    ctx.save(); roundRect(ctx,X,s); ctx.clip(); ctx.beginPath(); cam.foot.forEach((p,i)=>{const a=X.f(p[0],p[1]); i?ctx.lineTo(...a):ctx.moveTo(...a)}); ctx.closePath();
+    ctx.fillStyle='rgba(31,95,174,.13)'; ctx.fill(); ctx.strokeStyle='rgba(31,95,174,.45)'; ctx.lineWidth=R.k; ctx.stroke(); ctx.restore()}
+  const showHeld=document.getElementById('oHeld').checked, showDots=document.getElementById('oDots').checked;
+  if(showDots&&document.getElementById('oTrail').checked){for(const [id,pts] of trailFor(t,3)){ if(pts.length<2) continue; ctx.beginPath(); pts.forEach((p,i)=>{const a=X.f(p[0],p[1]); i?ctx.lineTo(...a):ctx.moveTo(...a)});
+    const c=pts[0][2]; ctx.strokeStyle=c==='w'?'rgba(23,32,42,.35)':c==='b'?'rgba(47,111,224,.45)':'rgba(60,60,60,.3)'; ctx.lineWidth=1.5*R.k; ctx.stroke()}}
+  const ps=showDots?playersAt(t).filter(p=>showHeld||!p[4]):[]; SHOWN=ps; let nW=0,nB=0; pickGoalies(ps,t);
+  for(const p of ps){const a=X.f(p[1],p[2]); ctx.globalAlpha=p[4]?0.45:1; ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(5*R.k,1.6*X.sc),0,7);
+    ctx.fillStyle=teamColor(p[3]); ctx.fill(); ctx.lineWidth=1.6*R.k; ctx.strokeStyle=p[3]==='w'?css('--usring'):'rgba(255,255,255,.9)'; if(p[4]) ctx.setLineDash([3*R.k,2*R.k]); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha=1;
+    if(isGoalie(p[0])){ctx.fillStyle=p[3]==='w'?'#17202a':'#fff'; ctx.font=`700 ${Math.max(9*R.k,1.9*X.sc)}px Inter, sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('G',a[0],a[1]+.5*R.k); ctx.textBaseline='alphabetic'}
+    if(p[3]==='w')nW++; if(p[3]==='b')nB++;
+    if(p[0]===HOV){ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(5*R.k,1.6*X.sc)+5*R.k,0,7); ctx.strokeStyle=css('--pen'); ctx.lineWidth=3*R.k; ctx.stroke();
+      ctx.fillStyle=css('--fg'); ctx.font=`600 ${12*R.k}px Inter, sans-serif`; ctx.textAlign='left'; ctx.fillText(String(p[0]),a[0]+10*R.k,a[1]-8*R.k)}}
+  document.getElementById('count').textContent=!MIN[m]?'Loading…':okMap||ps.length?`${nW} white · ${nB} blue`:'Camera moving too fast to map';
+  if(MIN[m]&&!okMap&&!ps.length){ctx.fillStyle='rgba(23,32,42,.55)';ctx.font=`${14*R.k}px Inter, sans-serif`;ctx.textAlign='center';ctx.fillText('Mapping lost on this pan. Dots hidden.',R.w/2,R.h/2)}
+  for(const d of placed){const a=X.f(d.x,d.y); ctx.beginPath();
+    if(d.c==='p'){ctx.arc(a[0],a[1],Math.max(4*R.k,1.1*X.sc),0,7); ctx.fillStyle='#111'; ctx.fill()}
+    else{ctx.arc(a[0],a[1],Math.max(7*R.k,2.2*X.sc),0,7); ctx.fillStyle=teamColor(d.c); ctx.fill(); ctx.lineWidth=2*R.k; ctx.strokeStyle=d.c==='w'?css('--usring'):'rgba(255,255,255,.9)'; ctx.stroke();
+      ctx.lineWidth=2*R.k; ctx.strokeStyle=css('--pen'); ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(7*R.k,2.2*X.sc)+3*R.k,0,7); ctx.stroke()}}
+  const all=cur?drawings.concat([cur]):drawings;
+  for(const d of all){ ctx.strokeStyle=d.c||css('--pen'); ctx.fillStyle=d.c||css('--pen'); ctx.lineWidth=3*R.k; ctx.lineCap='round'; ctx.lineJoin='round';
+    const pts=d.pts.map(p=>X.f(p[0],p[1])); if(pts.length<2) continue;
+    if(d.kind==='pen'){ctx.beginPath(); pts.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p)); ctx.stroke()}
+    else {const a=pts[0], b=pts[pts.length-1]; ctx.beginPath(); ctx.moveTo(...a); ctx.lineTo(...b); ctx.stroke();
+      const ang=Math.atan2(b[1]-a[1],b[0]-a[0]), hl=14*R.k; ctx.beginPath(); ctx.moveTo(...b); ctx.lineTo(b[0]-hl*Math.cos(ang-0.45),b[1]-hl*Math.sin(ang-0.45)); ctx.lineTo(b[0]-hl*Math.cos(ang+0.45),b[1]-hl*Math.sin(ang+0.45)); ctx.closePath(); ctx.fill()}}
+  if(document.getElementById('oBoxes').checked){ const sx=V.w/1920, sy=V.h/1080;
+    vc.font=`600 ${11*V.k}px Inter, sans-serif`; vc.textBaseline='bottom';
+    for(const p of ps){ if(!p[5]) continue; const [x1,y1,x2,y2]=p[5], hot=p[0]===HOV;
+      const col=p[3]==='w'?'#ffffff':p[3]==='b'?'#2f6fe0':p[3]==='r'?'#f2b705':'#9aa3ad';
+      vc.lineWidth=(hot?3.5:1.6)*V.k; vc.strokeStyle='rgba(0,0,0,.55)'; vc.strokeRect(x1*sx,y1*sy,(x2-x1)*sx,(y2-y1)*sy);
+      vc.strokeStyle=col; vc.lineWidth=(hot?2.5:1)*V.k; vc.strokeRect(x1*sx,y1*sy,(x2-x1)*sx,(y2-y1)*sy);
+      const lab=String(p[0]), tw=vc.measureText(lab).width+6*V.k;
+      vc.fillStyle=hot?css('--pen'):'rgba(0,0,0,.6)'; vc.fillRect(x1*sx,y1*sy-14*V.k,tw,14*V.k);
+      vc.fillStyle=hot?'#000':'#fff'; vc.fillText(lab,x1*sx+3*V.k,y1*sy-1*V.k)}}
+  if(okMap&&document.getElementById('oLines').checked&&cam.H){
+    const H=cam.H, sx=V.w/1920, sy=V.h/1080, sm=rinkShapes(META.dims);
+    const seg=(x1,y1,x2,y2,c)=>{vc.beginPath(); let on=false; for(let k=0;k<=40;k++){const u=k/40,p=applyH(H,x1+(x2-x1)*u,y1+(y2-y1)*u); if(!p||Math.abs(p[0])>5000||Math.abs(p[1])>5000){on=false;continue} const q=[p[0]*sx,p[1]*sy]; on?vc.lineTo(...q):vc.moveTo(...q); on=true} vc.strokeStyle=c; vc.lineWidth=2*V.k; vc.stroke()};
+    seg(0,-sm.W,0,sm.W,'rgba(255,60,60,.9)'); seg(sm.b,-sm.W,sm.b,sm.W,'rgba(60,120,255,.95)'); seg(-sm.b,-sm.W,-sm.b,sm.W,'rgba(60,120,255,.95)');
+    seg(sm.g,-sm.W+6,sm.g,sm.W-6,'rgba(255,60,60,.9)'); seg(-sm.g,-sm.W+6,-sm.g,sm.W-6,'rgba(255,60,60,.9)'); seg(-40,sm.W,40,sm.W,'rgba(255,220,0,.95)'); {const ny=META.dot_y_min!=null?Math.max(META.dot_y_min,-sm.W):-sm.W; seg(-(sm.L-sm.R),ny,sm.L-sm.R,ny,'rgba(255,220,0,.95)')}   // near boards: boxes past this line are dropped
+    vc.beginPath(); let on=false; for(let k=0;k<=72;k++){const a=k/72*2*Math.PI,p=applyH(H,15*Math.cos(a),15*Math.sin(a)); if(!p){on=false;continue} const q=[p[0]*sx,p[1]*sy]; on?vc.lineTo(...q):vc.moveTo(...q); on=true} vc.strokeStyle='rgba(60,120,255,.95)'; vc.stroke();
+  }
+}
+function loop(){draw(); if(!vid.paused) requestAnimationFrame(loop)}
+function frameLoop(now,md){FRAME_T=md.mediaTime; if(!vid.paused) vid.requestVideoFrameCallback(frameLoop)}
+const HAS_RVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
+playBtn.onclick=()=>{ if(vid.paused) vid.play(); else vid.pause() };
+function skip(d){seekTo(Math.max(0,Math.min((vid.duration||1e9)-0.1,(seekWant??vid.currentTime)+d))); draw()}
+document.getElementById('back10').onclick=()=>skip(-10); document.getElementById('back1').onclick=()=>skip(-1); document.getElementById('fwd10').onclick=()=>skip(10);
+vid.addEventListener('play',()=>{playBtn.textContent='Pause'; FRAME_T=null; if(HAS_RVFC) vid.requestVideoFrameCallback(frameLoop); requestAnimationFrame(loop)});
+vid.addEventListener('pause',()=>{playBtn.textContent='Play'; draw()});
+vid.addEventListener('seeked',draw); vid.addEventListener('loadeddata',draw);
+// One seek at a time while dragging (each seek is a new download on a phone), the last position when let go.
+let seekWant=null;
+function seekTo(t){FRAME_T=null; if(vid.seeking){seekWant=t; return} vid.currentTime=t}
+vid.addEventListener('seeked',()=>{if(seekWant!=null){const t=seekWant; seekWant=null; vid.currentTime=t}});
+['pointerdown','touchstart'].forEach(ev=>scrub.addEventListener(ev,()=>{SCRUBBING=true},{passive:true}));
+['pointerup','touchend','touchcancel'].forEach(ev=>scrub.addEventListener(ev,()=>{SCRUBBING=false},{passive:true}));
+scrub.addEventListener('input',()=>{seekTo(+scrub.value); clock.textContent=`${fmt(+scrub.value)} / ${fmt(META?META.duration:0)}`});
+scrub.addEventListener('change',()=>{SCRUBBING=false; seekTo(+scrub.value); draw()});
+document.getElementById('oSlow').onchange=e=>{vid.playbackRate=e.target.checked?0.5:1};
+['oLines','oCam','oTrail','oHeld'].forEach(id=>document.getElementById(id).onchange=draw);
+window.addEventListener('resize',draw);
+document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return; if(e.code==='Space'){e.preventDefault();playBtn.click()} if(e.code==='ArrowRight'){skip(e.shiftKey?10:5)} if(e.code==='ArrowLeft'){skip(e.shiftKey?-10:-5)} if(e.code==='Comma'){skip(-1)}});
+let SHOWN=[], HOV=null;
+document.getElementById('oBoxes').onchange=draw;
+function boxAt(e){const r=vcan.getBoundingClientRect(), x=(e.clientX-r.left)/r.width*1920, y=(e.clientY-r.top)/r.height*1080;
+  let best=null,ba=1e12; for(const p of SHOWN){ if(!p[5]) continue; const [x1,y1,x2,y2]=p[5]; if(x>=x1-4&&x<=x2+4&&y>=y1-16&&y<=y2+4){const a=(x2-x1)*(y2-y1); if(a<ba){ba=a;best=p}}} return best}
+vcan.style.pointerEvents='auto';
+vcan.addEventListener('pointermove',e=>{const p=boxAt(e), id=p?p[0]:null; vcan.style.cursor=p?'pointer':'default'; if(id!==HOV){HOV=id; draw()}});
+vcan.addEventListener('pointerleave',()=>{if(HOV!==null){HOV=null;draw()}});
+vcan.addEventListener('click',e=>{const p=boxAt(e); if(p){vid.pause(); showMenu(e,p[0])} else {playBtn.click()}});
+const TOOLS={tPen:'pen',tArrow:'arrow',tW:'w',tB:'b',tP:'p'};
+function setTool(t){tool=tool===t?null:t; for(const [id,v] of Object.entries(TOOLS)) document.getElementById(id).setAttribute('aria-pressed',tool===v); rcan.style.cursor=tool?'crosshair':'default'; hideMenu()}
+for(const [id,v] of Object.entries(TOOLS)) document.getElementById(id).onclick=()=>setTool(v);
+document.getElementById('tClear').onclick=()=>{drawings=[];placed=[];draw()};
+document.getElementById('oDots').onchange=draw;
+function rinkScale(){const s=rinkShapes(STD); return rinkXf(rcan.width,rcan.height,s).sc}
+function nearest(list,p,ft){let best=null,bd=ft; for(const d of list){const dd=Math.hypot(d[0]-p[0],d[1]-p[1]); if(dd<bd){bd=dd;best=d}} return best}
+/* team-fix menu */
+const menu=document.createElement('div'); menu.className='fixmenu'; menu.hidden=true; document.body.appendChild(menu);
+function hideMenu(){menu.hidden=true}
+function showMenu(e,id){
+  const opts=[['w','White'],['b','Blue'],['r','Referee'],['x','Not a player']];
+  if(GOALIES.has(+id)&&!DOTFIX['ng:'+id]) opts.push(['ng','Not a goalie']);
+  menu.innerHTML='<div class="fm-h">This dot is</div>'+opts.map(([k,l])=>`<button data-k="${k}">${l}</button>`).join('');
+  menu.style.left=Math.min(e.clientX+8, innerWidth-170)+'px'; menu.style.top=(e.clientY+8+scrollY)+'px'; menu.hidden=false;
+  menu.querySelectorAll('button').forEach(b=>b.onclick=async()=>{const k=b.dataset.k; if(k==='ng') DOTFIX['ng:'+id]=1; else DOTFIX[id]=k; hideMenu(); draw();
+    try{const r=await fetch(`/api/games/${GAME}/rink/teamfix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dot:+id,team:k,built:META&&META.built})});
+      if(r.status===409){delete DOTFIX[id]; delete DOTFIX['ng:'+id]; const t=vid.currentTime; await loadGame(GAME); vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true}); document.getElementById('count').textContent='The rink was rebuilt since this page loaded, so that fix was not saved. Dots are refreshed now. Please click it again.'; return}
+      if(!r.ok) throw 0}
+    catch(_){document.getElementById('count').textContent='Could not save that fix. Try again.'}});
+}
+document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target)&&e.target!==rcan) hideMenu()});
+rcan.addEventListener('contextmenu',e=>{const p=rinkPt(e), d=nearest(placed.map(q=>[q.x,q.y,q]),p,3); if(d){e.preventDefault(); placed=placed.filter(q=>q!==d[2]); draw(); return}
+  if(tool==='pen'||tool==='arrow'){e.preventDefault(); showPenMenu(e)}});
+/* pen color: right-click Pen, Arrow, or the rink while drawing */
+const PENS=[['#f2b705','Yellow'],['#1f5fd6','Blue'],['#d62828','Red']];
+/* remember the view switches between visits and pages (Eric 2026-12-10) */
+['oLines','oCam','oTrail','oHeld','oDots','oBoxes'].forEach(id=>{const el=document.getElementById(id); if(!el) return;
+  try{const v=localStorage.getItem('view:'+id); if(v!==null) el.checked=v==='1'}catch(_){}
+  el.addEventListener('change',()=>{try{localStorage.setItem('view:'+id,el.checked?'1':'0')}catch(_){}})});
+let PENC=PENS[0][0]; try{const v=localStorage.getItem('penColor'); if(PENS.some(q=>q[0]===v)) PENC=v}catch(_){}
+function paintSw(){document.querySelectorAll('.pensw').forEach(el=>el.style.background=PENC)} paintSw();
+function showPenMenu(e){
+  menu.innerHTML='<div class="fm-h">Pen color</div>'+PENS.map(([c,l])=>`<button class="pc" data-c="${c}"><i style="background:${c}"></i>${l}${c===PENC?' ✓':''}</button>`).join('');
+  menu.style.left=Math.min(e.clientX+8, innerWidth-170)+'px'; menu.style.top=(e.clientY+8+scrollY)+'px'; menu.hidden=false;
+  menu.querySelectorAll('button').forEach(b=>b.onclick=()=>{PENC=b.dataset.c; try{localStorage.setItem('penColor',PENC)}catch(_){} paintSw(); hideMenu()})}
+['tPen','tArrow'].forEach(id=>document.getElementById(id).addEventListener('contextmenu',e=>{e.preventDefault(); if(tool!==TOOLS[id]) setTool(TOOLS[id]); showPenMenu(e)}));
+function rinkPt(e){const r=rcan.getBoundingClientRect(),k=window.devicePixelRatio||1; const s=rinkShapes(STD), X=rinkXf(rcan.width,rcan.height,s); return X.inv((e.clientX-r.left)*k,(e.clientY-r.top)*k)}
+rcan.addEventListener('pointerdown',e=>{if(e.button!==0)return; const p=rinkPt(e); hideMenu();
+  const pd=nearest(placed.map(q=>[q.x,q.y,q]),p,3);
+  if(pd&&tool!=='pen'&&tool!=='arrow'){vid.pause(); dragging=pd[2]; rcan.setPointerCapture(e.pointerId); return}
+  if(tool==='w'||tool==='b'||tool==='p'){vid.pause(); const d={x:p[0],y:p[1],c:tool}; placed.push(d); dragging=d; rcan.setPointerCapture(e.pointerId); draw(); return}
+  if(tool){vid.pause(); rcan.setPointerCapture(e.pointerId); cur={kind:tool,pts:[p],c:PENC}; draw(); return}
+  const hit=nearest(SHOWN.map(q=>[q[1],q[2],q[0]]),p,4); if(hit){vid.pause(); showMenu(e,hit[2])}});
+rcan.addEventListener('pointermove',e=>{const p=rinkPt(e);
+  if(!tool&&!dragging&&!cur){const h=nearest(SHOWN.map(q=>[q[1],q[2],q[0]]),p,4), id=h?h[2]:null; if(id!==HOV){HOV=id; draw()}}
+  if(dragging){dragging.x=p[0];dragging.y=p[1];draw();return} if(!cur)return; if(cur.kind==='pen')cur.pts.push(p); else cur.pts[1]=p; draw()});
+rcan.addEventListener('pointerup',()=>{dragging=null; if(cur){drawings.push(cur);cur=null;draw()}});
+
+/* ---- recording: fixed 1920x1080 frame, view can switch any time; mic mixed in; clips joined on save ---- */
+const OW=1920, OH=1080;
+const REC={mode:'both', comp:document.createElement('canvas'), mic:null, stream:null, sess:null, sessChunks:[], dirty:false, clip:null, clipChunks:[], clips:[], t0:0, mime:'', ext:'webm', raf:0, busy:false};
+REC.comp.width=OW; REC.comp.height=OH;
+const recBtn=document.getElementById('recBtn'), recState=document.getElementById('recState');
+const MODES=[['rmBoth','both'],['rmVid','vid'],['rmRink','rink']];
+function pickMime(){for(const m of ['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']) if(window.MediaRecorder&&MediaRecorder.isTypeSupported(m)) return m; return ''}
+function setRecMode(m){ REC.mode=m; for(const [id,v] of MODES) document.getElementById(id).setAttribute('aria-pressed',v===m)}
+for(const [id,v] of MODES) document.getElementById(id).onclick=()=>setRecMode(v);
+function fitInto(cx,src,x,y,w,h,sw,sh){ sw=sw||src.width; sh=sh||src.height; if(!sw||!sh) return; const sc=Math.min(w/sw,h/sh), dw=sw*sc, dh=sh*sc; cx.drawImage(src,x+(w-dw)/2,y+(h-dh)/2,dw,dh)}
+function drawVideoInto(cx,x,y,w,h){ cx.fillStyle='#000'; cx.fillRect(x,y,w,h); if(vid.readyState>=2) cx.drawImage(vid,x,y,w,h); cx.drawImage(vcan,x,y,w,h) }
+function compose(){
+  const cx=REC.comp.getContext('2d'), m=REC.mode;
+  cx.fillStyle='#eef1f4'; cx.fillRect(0,0,OW,OH);
+  if(m==='vid') drawVideoInto(cx,0,0,OW,OH);
+  else if(m==='rink') fitInto(cx,rcan,40,40,OW-80,OH-80);
+  else { drawVideoInto(cx,0,0,OW,OH); // rink as picture-in-picture, bottom right
+    const w=760,h=340,x=OW-w-24,y=OH-h-24; cx.fillStyle='rgba(238,241,244,.92)'; cx.beginPath(); cx.roundRect(x,y,w,h,12); cx.fill(); fitInto(cx,rcan,x+8,y+8,w-16,h-16) }
+  if(REC.clip){ cx.fillStyle='rgba(0,0,0,.55)'; cx.fillRect(16,16,120,34); cx.fillStyle='#fff'; cx.font='600 20px Inter, sans-serif'; cx.textBaseline='middle'; cx.fillText(fmt(vid.currentTime),28,33) }
+  REC.raf=requestAnimationFrame(compose);
+}
+async function ensureStream(){
+  if(REC.stream) return true;
+  REC.mime=pickMime(); if(!REC.mime){recState.textContent='This browser cannot record video. Try Chrome or Safari.'; return false}
+  REC.ext=REC.mime.startsWith('video/mp4')?'mp4':'webm';
+  cancelAnimationFrame(REC.raf); compose();
+  const tracks=REC.comp.captureStream(30).getVideoTracks();
+  if(document.getElementById('rMic').checked){
+    try{REC.mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}); tracks.push(...REC.mic.getAudioTracks())}
+    catch(_){recState.textContent='Microphone was blocked, so these clips have no voice. Allow the mic for this site and start over to add it.'}
+  }
+  REC.stream=new MediaStream(tracks); REC.sessChunks=[]; REC.dirty=false;
+  REC.sess=new MediaRecorder(REC.stream,{mimeType:REC.mime,videoBitsPerSecond:8e6});
+  REC.sess.ondataavailable=e=>{if(e.data.size) REC.sessChunks.push(e.data)};
+  REC.sess.start(1000); return true;
+}
+async function startClip(){
+  if(REC.busy) return;
+  const fresh=!REC.stream; if(!await ensureStream()) return; if(!fresh) REC.sess.resume();
+  REC.clipChunks=[]; const rec=new MediaRecorder(REC.stream,{mimeType:REC.mime,videoBitsPerSecond:8e6}); REC.clip=rec;
+  rec.ondataavailable=e=>{if(e.data.size) REC.clipChunks.push(e.data)};
+  const at=vid.currentTime, t0=performance.now(), chunks=REC.clipChunks;
+  rec.onstop=()=>{ if(!REC.stream) return; REC.clips.push({blob:new Blob(chunks,{type:REC.mime}),at,len:(performance.now()-t0)/1000,id:Date.now()}); listClips()};
+  rec.start(1000); REC.t0=t0;
+  recBtn.classList.add('on'); recBtn.textContent='Stop clip'; lockRec(true); tickRec();
+}
+function stopClip(){ if(!REC.clip) return; REC.sess.state==='recording'&&REC.sess.pause(); REC.clip.stop(); REC.clip=null; recBtn.classList.remove('on'); recBtn.textContent='Record clip'; document.getElementById('recClock').textContent='' }
+function tickRec(){ if(!REC.clip) return; document.getElementById('recClock').textContent='REC '+fmt((performance.now()-REC.t0)/1000); setTimeout(tickRec,250)}
+function lockRec(on){ document.getElementById('rMic').disabled=on; document.getElementById('recSave').disabled=!on||REC.busy; document.getElementById('recDiscard').disabled=!on||REC.busy }
+function stamp(){const d=new Date(),z=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`}
+function download(blob,name){const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+function listClips(){ const L=document.getElementById('clipList'); L.innerHTML='';
+  REC.clips.forEach((c,i)=>{const w=document.createElement('span'); w.className='clip';
+    w.innerHTML=`<b>Clip ${i+1}</b> game ${fmt(c.at)}, ${fmt(c.len)} long <button data-a="save">Save</button><button data-a="del">Delete</button>`;
+    w.querySelector('[data-a=save]').onclick=()=>download(c.blob,`rinkview_${GAME}_clip${i+1}_${stamp()}.${REC.ext}`);
+    w.querySelector('[data-a=del]').onclick=()=>{ if(REC.busy) return; REC.clips=REC.clips.filter(q=>q!==c); REC.dirty=true; listClips() };
+    L.appendChild(w)});
+  const n=REC.clips.length, tot=REC.clips.reduce((a,c)=>a+c.len,0);
+  recState.textContent=n?`${n} clip${n>1?'s':''}, ${fmt(tot)} total. Keep going, or save them as one video.`:'No clips yet. Press Record clip (or R) to start.';
+  if(!n&&!REC.clip&&REC.stream){ endSession() }
+}
+function endSession(){ if(REC.sess){REC.sess.onstop=null; REC.sess.state!=='inactive'&&REC.sess.stop()} if(REC.mic) REC.mic.getTracks().forEach(t=>t.stop());
+  cancelAnimationFrame(REC.raf); REC.mic=null; REC.sess=null; REC.stream=null; REC.clips=[]; REC.sessChunks=[]; document.getElementById('clipList').innerHTML=''; lockRec(false) }
+/* After a delete the running recording can't drop a clip, so join the kept clips by playing them back into a fresh recording (takes as long as the clips). */
+async function rejoin(clips){
+  const c=document.createElement('canvas'); c.width=OW; c.height=OH; const cx=c.getContext('2d');
+  const v=document.createElement('video'); v.playsInline=true;
+  const ac=new (window.AudioContext||window.webkitAudioContext)(), dest=ac.createMediaStreamDestination(); ac.createMediaElementSource(v).connect(dest);
+  const st=new MediaStream([...c.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]);
+  const out=[], r=new MediaRecorder(st,{mimeType:REC.mime,videoBitsPerSecond:8e6}); r.ondataavailable=e=>{if(e.data.size) out.push(e.data)};
+  let raf=0; const paint=()=>{ if(v.readyState>=2) cx.drawImage(v,0,0,OW,OH); raf=requestAnimationFrame(paint)};
+  const total=clips.reduce((a,q)=>a+q.len,0); let done=0;
+  for(let i=0;i<clips.length;i++){
+    v.src=URL.createObjectURL(clips[i].blob);
+    await new Promise((ok,bad)=>{v.onloadeddata=ok; v.onerror=bad});
+    if(i===0){ r.start(1000); paint() } else r.resume();
+    await ac.resume(); await v.play();
+    const tick=setInterval(()=>{recState.textContent=`Joining clips: ${Math.min(99,Math.round(100*(done+v.currentTime)/total))}% (plays in real time; keep this tab open)`},500);
+    await new Promise(ok=>{v.onended=ok});
+    clearInterval(tick); done+=clips[i].len; r.pause(); URL.revokeObjectURL(v.src);
+  }
+  cancelAnimationFrame(raf);
+  const blob=await new Promise(ok=>{r.onstop=()=>ok(new Blob(out,{type:REC.mime})); r.stop()});
+  ac.close(); return blob;
+}
+recBtn.onclick=()=>{ REC.clip?stopClip():startClip() };
+document.getElementById('recSave').onclick=async()=>{ if(!REC.stream||REC.busy) return; stopClip();
+  await new Promise(ok=>setTimeout(ok,400));
+  const name=`rinkview_${GAME}_${stamp()}.${REC.ext}`;
+  if(!REC.dirty){ const s=REC.sess; s.onstop=null; await new Promise(ok=>{s.onstop=ok; s.stop()}); download(new Blob(REC.sessChunks,{type:REC.mime}),name); endSession(); recState.textContent='Saved. It is in your Downloads folder.'; return }
+  REC.busy=true; lockRec(true); recBtn.disabled=true;
+  try{ download(await rejoin(REC.clips),name); endSession(); recState.textContent='Saved. It is in your Downloads folder.' }
+  catch(_){ recState.textContent='Joining failed. Your clips are still here: save them one at a time, or try again.' }
+  finally{ REC.busy=false; recBtn.disabled=false; lockRec(!!REC.stream) } };
+document.getElementById('recDiscard').onclick=()=>{ if(REC.busy) return; stopClip(); endSession(); recState.textContent='Cleared. Press Record clip to start again.' };
+document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'||e.metaKey||e.ctrlKey||e.altKey)return;
+  if(e.code==='KeyR'){e.preventDefault(); recBtn.click()}
+  if(e.code==='Digit1') setRecMode('both'); if(e.code==='Digit2') setRecMode('vid'); if(e.code==='Digit3') setRecMode('rink')});
+window.addEventListener('beforeunload',e=>{if(REC.clips.length){e.preventDefault(); e.returnValue=''}});
+
+/* ---------------- add a game ---------------- */
+const ADD={files:[], jersey:null, busy:false, rinks:{}};
+const addDlg=document.getElementById('addDlg'), vidsEl=document.getElementById('vids');
+const fmtT=t=>{t=Math.max(0,t||0); const h=Math.floor(t/3600), m=Math.floor(t%3600/60), s=Math.floor(t%60); return (h?`${h}:${String(m).padStart(2,'0')}`:m)+':'+String(s).padStart(2,'0')};
+const parseT=v=>{const p=String(v).trim().split(':').map(Number); if(p.some(isNaN)||!p.length) return NaN; return p.reduce((a,x)=>a*60+x,0)};
+const lbInfo=n=>{const m=n.match(/^(.*?)_(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})(\d{2})/); return m?{rink:m[1],date:m[2],clock:(+m[3])*3600+(+m[4])*60+(+m[5])}:null};
+const clockStr=s=>{s=Math.round(s)%86400; let h=Math.floor(s/3600); const ap=h>=12?'PM':'AM'; h=h%12||12; return `${h}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')} ${ap}`};
+document.getElementById('addGame').onclick=async()=>{ if(!Object.keys(ADD.rinks).length){ try{ADD.rinks=await (await fetch('/api/rinks')).json()}catch(_){} }
+  const sel=document.getElementById('aRink'); if(!sel.options.length){ for(const [k,v] of Object.entries(ADD.rinks)) sel.add(new Option(v,k)); sel.add(new Option('Another rink (rink view set up later)','')) }
+  if(!vid.paused) vid.pause(); addDlg.showModal(); renderAdd() };
+document.getElementById('addClose').onclick=()=>{ if(ADD.busy&&!confirm('Uploading is in progress. Close and cancel it?')) return; ADD.cancel=true; addDlg.close() };
+addDlg.addEventListener('cancel',e=>{ if(ADD.busy) e.preventDefault() });
+const drop=document.getElementById('drop'), fileIn=document.getElementById('addFiles');
+drop.onclick=()=>fileIn.click(); drop.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fileIn.click()}};
+drop.ondragover=e=>{e.preventDefault(); drop.classList.add('over')}; drop.ondragleave=()=>drop.classList.remove('over');
+drop.ondrop=e=>{e.preventDefault(); drop.classList.remove('over'); addFiles([...e.dataTransfer.files])};
+fileIn.onchange=()=>{addFiles([...fileIn.files]); fileIn.value=''};
+function addFiles(fs){ if(ADD.busy) return;
+  fs=fs.filter(f=>f.type.startsWith('video/')||/\.(mp4|mov|m4v)$/i.test(f.name));
+  for(const f of fs){ if(ADD.files.length>=3) break; ADD.files.push({file:f, url:URL.createObjectURL(f), dur:0, start:0, end:0, info:lbInfo(f.name)}) }
+  ADD.files.sort((a,b)=>a.file.name.localeCompare(b.file.name));   // LiveBarn names sort by time
+  const i0=ADD.files.find(x=>x.info)?.info; if(i0){ if(!document.getElementById('aDate').value) document.getElementById('aDate').value=i0.date; if(ADD.rinks[i0.rink]!==undefined) document.getElementById('aRink').value=i0.rink; else document.getElementById('aRink').value='' }
+  renderAdd() }
+document.querySelectorAll('.add .seg button').forEach(b=>b.onclick=()=>{ADD.jersey=b.dataset.j; document.querySelectorAll('.add .seg button').forEach(x=>x.setAttribute('aria-pressed',x===b)); checkAdd()});
+['aDate','aRink'].forEach(id=>document.getElementById(id).onchange=checkAdd);
+function role(i){const n=ADD.files.length; return n===1?'both':i===0?'start':i===n-1?'end':'whole'}
+function renderAdd(){
+  vidsEl.innerHTML=''; drop.hidden=ADD.files.length>=3||ADD.busy;
+  ADD.files.forEach((v,i)=>{
+    const r=role(i), c=document.createElement('div'); c.className='vcard';
+    c.innerHTML=`<div class="hd"><b>Video ${i+1} of ${ADD.files.length}</b><span class="ord">${ADD.busy?'':`<button type="button" data-a="up" ${i?'':'disabled'} aria-label="Move earlier">&larr;</button> <button type="button" data-a="down" ${i<ADD.files.length-1?'':'disabled'} aria-label="Move later">&rarr;</button> <button type="button" data-a="rm">Remove</button>`}</span></div>
+      <div class="nm" title="${v.file.name.replace(/"/g,'')}">${v.file.name.replace(/</g,'&lt;')} · ${(v.file.size/1e6).toFixed(0)} MB</div>
+      <video src="${v.url}" controls preload="metadata" playsinline muted></video>
+      <div class="hd"><span class="clockt" data-k="pos">0:00</span><span class="nudge"><button type="button" data-n="-60">-1m</button><button type="button" data-n="-10">-10s</button><button type="button" data-n="-1">-1s</button><button type="button" data-n="1">+1s</button><button type="button" data-n="10">+10s</button><button type="button" data-n="60">+1m</button></span></div>
+      <div class="mk">${r==='whole'?'<span class="whole">Middle video: all of it is included.</span>':''}
+        ${r==='start'||r==='both'?`<div class="row"><span class="lbl">Start</span><input data-k="start" value="${fmtT(v.start)}" aria-label="Start time"><button type="button" data-set="start">Set to current spot</button><span class="clockt" data-k="startc"></span></div>`:''}
+        ${r==='end'||r==='both'?`<div class="row"><span class="lbl">End</span><input data-k="end" value="${fmtT(v.end)}" aria-label="End time"><button type="button" data-set="end">Set to current spot</button><span class="clockt" data-k="endc"></span></div>`:''}
+        ${r==='start'?'<span class="whole">Included from the start to the end of this video.</span>':''}${r==='end'?'<span class="whole">Included from the beginning of this video to the end.</span>':''}
+      </div><div class="bar" hidden><i></i></div><span class="status" data-k="up"></span>`;
+    const ve=c.querySelector('video'), pos=c.querySelector('[data-k=pos]');
+    const showPos=()=>{pos.textContent=fmtT(ve.currentTime)+(v.info?` · clock ${clockStr(v.info.clock+ve.currentTime)}`:'')};
+    ve.addEventListener('loadedmetadata',()=>{ v.dur=ve.duration; if(!v.end||v.end>v.dur) v.end=v.dur; const e=c.querySelector('[data-k=end]'); if(e) e.value=fmtT(v.end); updClocks(); checkAdd() });
+    ve.addEventListener('timeupdate',showPos); ve.addEventListener('seeked',showPos);
+    c.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{ve.currentTime=Math.max(0,Math.min(ve.duration||0,ve.currentTime+(+b.dataset.n)))});
+    const updClocks=()=>{ for(const k of ['start','end']){const el=c.querySelector(`[data-k=${k}c]`); if(el) el.textContent=v.info?`clock ${clockStr(v.info.clock+v[k])}`:''} };
+    c.querySelectorAll('[data-set]').forEach(b=>b.onclick=()=>{const k=b.dataset.set; v[k]=Math.round(ve.currentTime*10)/10; c.querySelector(`[data-k=${k}]`).value=fmtT(v[k]); updClocks(); checkAdd()});
+    c.querySelectorAll('input[data-k]').forEach(inp=>inp.onchange=()=>{const t=parseT(inp.value); if(!isNaN(t)){v[inp.dataset.k]=Math.min(t,v.dur||t); ve.currentTime=v[inp.dataset.k]} inp.value=fmtT(v[inp.dataset.k]); updClocks(); checkAdd()});
+    c.querySelectorAll('.ord button').forEach(b=>b.onclick=()=>{const a=b.dataset.a;
+      if(a==='rm'){URL.revokeObjectURL(v.url); ADD.files.splice(i,1)} else {const j=a==='up'?i-1:i+1; [ADD.files[i],ADD.files[j]]=[ADD.files[j],ADD.files[i]]}
+      ADD.files.forEach((x,k)=>{const rr=role(k); if(rr==='whole'||rr==='end') x.start=0; if(rr==='whole'||rr==='start') x.end=x.dur}); renderAdd()});
+    v.card=c; vidsEl.appendChild(c); updClocks();
+  });
+  checkAdd();
+}
+function span(v,i){const r=role(i); return [r==='start'||r==='both'?v.start:0, r==='end'||r==='both'?v.end:v.dur]}
+function checkAdd(){
+  const go=document.getElementById('aGo'), sum=document.getElementById('aSum'), err=document.getElementById('aErr'); err.textContent='';
+  if(ADD.busy){go.disabled=true; return}
+  if(!ADD.files.length){sum.textContent='Add a video to start.'; go.disabled=true; return}
+  let total=0, bad='';
+  ADD.files.forEach((v,i)=>{const [a,z]=span(v,i); if(!v.dur) bad=bad||'Loading video previews…'; else if(!(z>a)) bad=`Video ${i+1}: the end must come after the start.`; total+=Math.max(0,z-a)});
+  if(!bad&&!document.getElementById('aDate').value) bad='Pick the game date.';
+  if(!bad&&!ADD.jersey) bad='Pick our jersey color.';
+  sum.textContent=`${ADD.files.length} video${ADD.files.length>1?'s':''}, game length ${fmtT(total)}.`+(total>0&&total<20*60?' That is short for a full game; check the start and end.':'');
+  if(bad&&bad!=='Loading video previews…') err.textContent=bad; go.disabled=!!bad;
+}
+async function uploadOne(v,setP){
+  const CH=16<<20, api=async(u,o)=>{const r=await fetch(u,o); if(!r.ok){const t=await r.text(); throw new Error(t.slice(0,200)||r.status)} return r.json()};
+  const st=await api('/api/upload/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:v.file.name,size:v.file.size})});
+  let off=0, tries=0;
+  while(off<v.file.size){ if(ADD.cancel) throw new Error('Cancelled');
+    const blob=v.file.slice(off,Math.min(off+CH,v.file.size));
+    try{ const r=await fetch(`/api/upload/${st.id}?offset=${off}`,{method:'PUT',body:blob,headers:{'Content-Type':'application/octet-stream'}});
+      if(r.status===409){ off=(await api(`/api/upload/${st.id}`)).received; continue }
+      if(!r.ok) throw new Error(r.status); off=(await r.json()).received; tries=0; setP(off/v.file.size) }
+    catch(e){ if(++tries>6) throw new Error('The connection dropped too many times. Check your internet and try again.'); await new Promise(ok=>setTimeout(ok,1500*tries));
+      try{off=(await api(`/api/upload/${st.id}`)).received}catch(_){}}
+  }
+  return (await api(`/api/upload/${st.id}/finish`,{method:'POST'})).file;
+}
+document.getElementById('aGo').onclick=async()=>{
+  const err=document.getElementById('aErr'), sum=document.getElementById('aSum');
+  ADD.busy=true; ADD.cancel=false; renderAdd(); const files=[];
+  try{
+    for(let i=0;i<ADD.files.length;i++){ const v=ADD.files[i], bar=v.card.querySelector('.bar'), st=v.card.querySelector('[data-k=up]'); bar.hidden=false; const t0=Date.now();
+      files.push(await uploadOne(v,f=>{bar.firstChild.style.width=(100*f).toFixed(1)+'%'; const mbps=f*v.file.size/1e6/((Date.now()-t0)/1000); st.textContent=`Uploading ${(100*f).toFixed(0)}% · ${mbps.toFixed(1)} MB/s`+(f<1&&mbps>0?` · about ${fmtT((1-f)*v.file.size/1e6/mbps)} left`:'')}));
+      st.textContent='Uploaded.'; sum.textContent=`Uploaded ${i+1} of ${ADD.files.length}. Keep this window open.` }
+    sum.textContent='Saving the game…';
+    const body={date:document.getElementById('aDate').value, opponent:document.getElementById('aOpp').value, jersey:ADD.jersey, rink:document.getElementById('aRink').value,
+      parts:ADD.files.map((v,i)=>{const [a,z]=span(v,i); return {file:files[i], start:a, end:z}})};
+    const r=await fetch('/api/games/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!r.ok) throw new Error((await r.json().catch(()=>({}))).detail||'Could not save the game.');
+    const g=await r.json(); ADD.busy=false; ADD.files.forEach(v=>URL.revokeObjectURL(v.url)); ADD.files=[]; ADD.jersey=null;
+    document.querySelectorAll('.add .seg button').forEach(x=>x.setAttribute('aria-pressed','false')); document.getElementById('aOpp').value=''; document.getElementById('aDate').value='';
+    addDlg.close(); await loadTabs(); loadGame(g.id);
+  }catch(e){ ADD.busy=false; renderAdd(); err.textContent=(e.message==='Cancelled'?'Upload cancelled.':'Upload stopped: '+e.message)+' Videos already uploaded are kept; press the button to try again.' }
+};
+window.addEventListener('beforeunload',e=>{if(ADD.busy){e.preventDefault(); e.returnValue=''}});
+
+/* ---------------- team model: training status for this game ---------------- */
+let trainTimer=0, trainWasRunning=false;
+const agoStr=t=>{const m=Math.round((Date.now()/1000-t)/60); return m<1?'just now':m<60?`${m} min ago`:`${Math.floor(m/60)} h ${m%60} min ago`};
+const whenStr=t=>new Date(t*1000).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+async function showTraining(id){ clearTimeout(trainTimer); const el=document.getElementById('trainBox');
+  let T=null; try{const r=await fetch(`/api/games/${id}/training?v=${Date.now()}`); if(r.ok) T=await r.json()}catch(_){}
+  if(GAME!==id) return; if(!T){el.hidden=true; return}
+  const J=T.jersey==='blue'?'Blue':'White', st=T.status, run=st&&st.state==='running'&&(Date.now()/1000-(st.t||0))<20*60;
+  const c=T.sorted||{}, n=(c.ours||0)+(c.them||0)+(c.ref||0)+(c.other||0)+(c.skip||0)+(c.goalie||0);
+  const counts=`<div class="counts"><span>Sorted on this game <b>${n}</b>${T.pool?` of ${T.pool}`:''}</span><span>Ours <b>${c.ours||0}</b></span><span>Them <b>${c.them||0}</b></span><span>Refs <b>${c.ref||0}</b></span><span>Not player <b>${c.other||0}</b></span><span>Mixed <b>${c.skip||0}</b></span></div>`;
+  let html;
+  if(run){ html=`<div class="hd"><b>Retraining the ${J.toLowerCase()}-jersey model</b><span class="status">${st.pct||0}% · started ${agoStr(st.started||st.t)}</span></div>
+      <div class="pbar run" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${st.pct||0}"><i style="width:${Math.max(3,st.pct||0)}%"></i></div>
+      <div class="status">${st.step||''}. Usually 15 to 20 minutes; this view reloads by itself when it finishes. You can keep using the page.</div>${counts}`;
+    trainWasRunning=true; trainTimer=setTimeout(()=>showTraining(id),15000) }
+  else {
+    const used=T.uses_model, uses=used?(used===T.jersey?`This view uses it.`:`This view uses the ${used}-jersey model.`):'This view uses jersey color rules only.';
+    const failed=st&&st.state==='failed'?`<div class="status" style="color:#c62828">The last retrain stopped: ${String(st.error||'').replace(/</g,'&lt;').slice(0,160)}</div>`:'';
+    const tl=T.train_labels; const trainedHere=tl?` It learned from ${tl.ours} ours, ${tl.them} them, ${tl.ref} refs and ${tl.other} not-player examples from this game, your sorts plus automatic labels.`:'';
+    html=`<div class="hd"><b>${J}-jersey team model</b><span class="status">${T.last_trained?`Last trained ${whenStr(T.last_trained)}`:'Not trained yet'}</span></div>
+      <div class="status">${T.last_trained?(tl?'Trained with this game.':'Not trained on this game yet.')+trainedHere+' '+uses:`No ${J.toLowerCase()}-jersey model yet. Sort players on this game and press Retrain to make one. `+uses}</div>${failed}${counts}`;
+    if(trainWasRunning&&st&&st.state==='done'){ trainWasRunning=false; const t=vid.currentTime; loadGame(id).then(()=>vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true})) }
+  }
+  el.innerHTML=html; el.hidden=false;
+}
+</script></body></html>
