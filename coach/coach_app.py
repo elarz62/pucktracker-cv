@@ -12,10 +12,12 @@ image = (modal.Image.debian_slim(python_version="3.11").apt_install("fonts-dejav
          .pip_install("numpy==2.1.3", "pandas==2.2.3", "matplotlib==3.9.2", "pillow==11.0.0")
          .add_local_file(pathlib.Path(__file__).parent / "finders.py", "/root/finders.py"))
 
-KINDS = ("bunch", "net", "width", "high")   # the rush finders (gap, backcheck) stay off: not trustworthy yet
+KINDS = ("bunch", "net", "width", "high", "sneak")   # the rush finders (gap, backcheck) stay off: not trustworthy yet
 GOOD = ("g_net", "g_width", "g_high", "g_space")   # good plays (Eric 2026-12-09)
-LABEL = {"bunch": "Bunching", "net": "Net front", "width": "Width", "high": "Nobody high",
-         "g_net": "Net front covered", "g_width": "Three lanes", "g_high": "High forward", "g_space": "Good spacing"}
+# The players at their blue line are our D, not forwards (Eric 2026-12-11), so the blue-line finders are named for the D.
+LABEL = {"bunch": "Bunching", "net": "Net front", "width": "Width", "high": "Nobody at the points", "sneak": "Behind our D",
+         "g_net": "Net front covered", "g_width": "Three lanes", "g_high": "D holds the line", "g_space": "Good spacing"}
+OLD_LABEL = {"Nobody high": "high", "High forward": "g_high"}
 NEW_MAX = 6
 GOOD_MAX = 6
 GOOD_PER_KIND = 2
@@ -54,19 +56,24 @@ def text(kind, e, period):
                     why="Spreading wide, middle, wide makes one defender pick a lane, which opens a pass or the middle.",
                     cue="This is it: wide, middle, wide every rush.")
     if kind == "g_high":
-        return dict(title="Forward stays high",
-                    saw=f"Their zone, period {period}. For about {d} seconds two of ours work deep while one stays high, about {i['high_ft_in']} ft inside their blue line.",
-                    why="The high forward keeps the puck in at the blue line and is the first one back if they clear it.",
-                    cue="Keep doing this: one high at the top of the circles.")
+        return dict(title="Defense holds the blue line",
+                    saw=f"Their zone, period {period}. For about {d} seconds our forwards work deep while our defense holds the line, about {i['high_ft_in']} ft inside their blue line.",
+                    why="D at the points keep the puck in the zone, give the forwards an outlet, and are first back if they clear it.",
+                    cue="Keep doing this: D walk the line, forwards work low.")
+    if kind == "sneak":
+        return dict(title="One of theirs behind our D",
+                    saw=f"Period {period}. While we attack, one of their players slips out of their zone and gets about {i['behind_ft']} ft behind our last skater for about {d} seconds.",
+                    why="A player behind our defense is one pass from a breakaway. Once he's past them, our D can only chase.",
+                    cue="D shoulder check. If one of theirs leaves the zone early, the weak-side D backs off and stays goal side of him.")
     if kind == "g_space":
         return dict(title=f"{i['n']} of ours spread out in their zone",
                     saw=f"Their zone, period {period}. For about {d} seconds {i['n']} of our skaters are in their zone and no two are closer than about {i['closest_ft']} ft.",
                     why="Spread out, every player is a passing option and one defender can't cover two of ours.",
                     cue="Good spacing: find open ice, don't chase the puck.")
-    return dict(title="Nobody high in their zone",
-                saw=f"Their zone, period {period}. For about {d} seconds none of our skaters is between their blue line and the top of the circles.",
-                why="Without a high forward, a cleared puck turns into their rush and our defense is outnumbered.",
-                cue="One forward stays high: top of the circles is home.")
+    return dict(title="Nobody at the points",
+                saw=f"Their zone, period {period}. For about {d} seconds none of our skaters is between their blue line and the top of the circles, so both D are down low.",
+                why="With both D below the circles, a cleared puck or one pass turns into an odd-man rush the other way.",
+                cue="One D pinches at a time. The other holds the line, and a forward covers the point if both go.")
 
 
 def snapshot(path, minute, t, kind, e, g):
@@ -88,7 +95,7 @@ def snapshot(path, minute, t, kind, e, g):
     d.text((P(gx, 0)[0] - (70 if g > 0 else -10), P(0, -42.5)[1] + 4), "OUR NET", fill=(31, 95, 214), font=F)
     d.rectangle([P(gx - (4 if g > 0 else 0), 3), P(gx + (0 if g > 0 else 4), -3)], fill=(31, 95, 214))
     hl = (31, 157, 85) if kind.startswith("g_") else (242, 183, 5)
-    if kind == "bunch":
+    if kind in ("bunch", "sneak"):
         a, y = e["info"]["at"]
         x = -a * g
         d.ellipse([P(x - 15, y + 15), P(x + 15, y - 15)], outline=hl, width=5)
@@ -136,7 +143,7 @@ def update(game_id: str, relearn: bool = True) -> dict:
         M = json.loads((cd / "moments.json").read_text())
         grades = json.loads((cd / "grades.json").read_text()) if (cd / "grades.json").exists() else {}
         (cd / "moments_before_update.json").write_text(json.dumps(M))
-        inv = {v: k for k, v in LABEL.items()}
+        inv = {**OLD_LABEL, **{v: k for k, v in LABEL.items()}}
 
         def found(m):
             k = inv.get(m["kind"])
@@ -144,12 +151,21 @@ def update(game_id: str, relearn: bool = True) -> dict:
         keep, dropped = [], 0
         for m in M["moments"]:
             m["still_found"] = found(m)
+            if m["kind"] in OLD_LABEL:   # renamed kinds: new name and words, old saw kept when no episode matches
+                k = OLD_LABEL[m["kind"]]
+                m["kind"] = LABEL[k]
+                hit = [e for e in eps.get(k, []) if e["t0"] < m["end"] and e["t1"] > m["start"]]
+                new = text(k, hit[0] if hit else {"info": {"high_ft_in": 0}, "dur": 1}, m["period"])
+                m.update(title=new["title"], why=new["why"], cue=new["cue"],
+                         saw=new["saw"] if hit else m["saw"].replace("while one stays high", "while our defense holds the line"))
             if str(m["id"]) in grades or m["still_found"]:
                 keep.append(m)
             else:
                 dropped += 1
         rank = lambda z: -z[1]["sev"] * z[1]["dur"]
         cands = sorted(((k, e) for k in KINDS for e in eps.get(k, [])), key=rank)
+        top_sneak = [c for c in cands if c[0] == "sneak"][:2]   # new kind (2026-12-11): make sure Eric sees a couple
+        cands = top_sneak + [c for c in cands if c not in top_sneak]
         # good plays: the best few of each kind, so one common kind (a forward high) can't fill the list
         good = []
         for k in GOOD:
@@ -166,7 +182,10 @@ def update(game_id: str, relearn: bool = True) -> dict:
             if is_good and per_kind.get(k, 0) >= GOOD_PER_KIND:
                 continue
             t = round((e["t0"] + e["t1"]) / 2, 1)
-            if any(abs(t - m["t"]) < SPACING for m in keep + added):
+            near = [m for m in keep + added if abs(t - m["t"]) < SPACING]
+            if k == "sneak":   # it shows a different player than the moment next to it, so only another sneak blocks it
+                near = [m for m in near if m["kind"] == LABEL["sneak"]]
+            if near:
                 continue
             per = period_of(t, cfg)
             m = dict(id=nid, kind=LABEL[k], t=t, start=round(e["t0"] - 4, 1), end=round(e["t1"] + 3, 1), period=per,

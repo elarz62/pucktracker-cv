@@ -10,7 +10,11 @@ STEP = 0.25   # analysis sample, seconds
 SURE = 0.75
 MIN = {'bunch': 3, 'high': 4, 'gap': 0.25, 'net': 3, 'backcheck': 1.5, 'width': 3,
        # good plays (Eric 2026-12-09): the mirror images, held longer so only clear examples count
-       'g_net': 3, 'g_width': 2, 'g_high': 5, 'g_space': 4}
+       'g_net': 3, 'g_width': 2, 'g_high': 5, 'g_space': 4,
+       # one of theirs slips out of their zone behind our defense (Eric 2026-12-11)
+       'sneak': 1.5}
+SNEAK_BEHIND = 8    # ft behind our last skater
+SNEAK_FROM = 8      # s: the player must have been in their own zone this recently
 SPOTS = [(0, 0)] + [(sx * 20, sy * 22) for sx in (-1, 1) for sy in (-1, 1)] + [(sx * 69, sy * 22) for sx in (-1, 1) for sy in (-1, 1)]
 
 
@@ -120,8 +124,11 @@ def find(df, cams, conf, cfg, ours='b'):
         return bool(np.all(Path(np.array(fp)).contains_points(np.array([[-a * g, y] for a, y in pts]))))
 
     hits = {k: [] for k in MIN}
+    in_their_zone = {}   # their dot -> last time it was inside their own zone (a > 25)
     for q, F in df.groupby('q'):
         t = q * STEP
+        for d in F[(F.team == them) & (F.a > 25)]['dot']:
+            in_their_zone[d] = t
         us, th = F[(F.team == ours) & (F.c >= SURE)], F[(F.team == them) & (F.c >= SURE)]
         maybe_us = F[(F.team == ours) | (F.c < SURE)]
         if len(us) < 3 or np.nanmedian(F.sp) < 4:
@@ -164,6 +171,16 @@ def find(df, cams, conf, cfg, ours='b'):
             spread = float(fw.y.max() - fw.y.min())
             if spread < 20 and visible(t, [(fw.a.mean(), -30), (fw.a.mean(), 30)]):
                 hits['width'].append((t, 20 - spread, {'lane_ft': round(spread), 'n': int(len(fw)), 'at': round(float(fw.a.mean()))}))
+
+        # behind our D: we're attacking, one of theirs (sure color) leaves their zone and gets past our last skater.
+        # Our last skater counts unsure colors too, so a miscolored kid of ours can't make a fake one.
+        if (maybe_us.a > 0).sum() >= 2:
+            last = float(maybe_us.a.min())
+            for _, r in th.iterrows():
+                if r.a < min(20.0, last - SNEAK_BEHIND) and t - in_their_zone.get(r['dot'], -99) <= SNEAK_FROM \
+                        and visible(t, [(r.a, r.y), ((r.a + last) / 2, 0), (last, -15), (last, 15)]):
+                    hits['sneak'].append((t, float(last - r.a), {'behind_ft': round(last - r.a), 'at': [round(r.a), round(r.y)]}))
+                    break
 
         # ---- good plays. Presence checks: only sure-colored players of ours count, so a wrong color can't invent one.
         if (th.a < -50).sum() >= 2 and visible(t, [(-80, -10), (-80, 10), (-62, 0)]):   # net front covered
