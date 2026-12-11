@@ -12,7 +12,10 @@ MIN = {'bunch': 3, 'high': 4, 'gap': 0.25, 'net': 3, 'backcheck': 1.5, 'width': 
        # good plays (Eric 2026-12-09): the mirror images, held longer so only clear examples count
        'g_net': 3, 'g_width': 2, 'g_high': 5, 'g_space': 4,
        # one of theirs slips out of their zone behind our defense (Eric 2026-12-11)
-       'sneak': 1.5}
+       'sneak': 1.5,
+       # man-you-net (Eric 2026-12-11, 10U basics): one of theirs in front of our net with none of ours goal side of him
+       'mark': 1.5, 'g_mark': 2}
+MARK_FT = 12   # a defender this close and closer to our net counts as marking him
 SNEAK_BEHIND = 8    # ft behind our last skater
 SNEAK_FROM = 8      # s: the player must have been in their own zone this recently
 SPOTS = [(0, 0)] + [(sx * 20, sy * 22) for sx in (-1, 1) for sy in (-1, 1)] + [(sx * 69, sy * 22) for sx in (-1, 1) for sy in (-1, 1)]
@@ -176,6 +179,7 @@ def find(df, cams, conf, cfg, ours='b'):
     df = df[~((df.a.abs() > 80) & (df.y.abs() < 8)) & ~df['dot'].isin(goalie_dots)]
     own = np.where(df.team == ours, -89.0, 89.0)
     df['dnet'] = np.hypot(df.a - own, df.y)
+    near_net = {q: G for q, G in df[df.team == ours].groupby('q')}   # before the drop below: man-you-net needs our D at the net
     df = df.drop(df[df.dnet < 18].sort_values('dnet').drop_duplicates(['q', 'team']).index)
 
     # stoppages: p90 speed tells whether play went on between an episode and the next faceoff
@@ -264,6 +268,27 @@ def find(df, cams, conf, cfg, ours='b'):
                         and visible(t, [(r.a, r.y), ((r.a + last) / 2, 0), (last, -15), (last, 15)]):
                     hits['sneak'].append((t, float(last - r.a), {'behind_ft': round(last - r.a), 'at': [round(r.a), round(r.y)]}))
                     break
+
+        # man-you-net: their sure-colored players in the slot in front of our net (-82 < a < -55, |y| < 20),
+        # while we're defending with 3+ in our zone (otherwise it's a rush, which Behind our D covers)
+        if (maybe_us.a < -25).sum() >= 3:
+            hp = th[(th.a < -55) & (th.a > -82) & (th.y.abs() < 20)]   # the slot, not the goal line or behind the net
+            if len(hp) and visible(t, [(-80, -15), (-80, 15), (-55, -20), (-55, 20)]):
+                open_d, marked = [], 0
+                for _, r in hp.iterrows():
+                    dn = np.hypot(r.a + 89, r.y)
+                    allus = pd.concat([maybe_us, near_net.get(q, maybe_us.iloc[:0])]).drop_duplicates('dot')
+                    gs = allus[np.hypot(allus.a + 89, allus.y) < dn + 3]   # level with him counts
+                    d = float(np.hypot(gs.a - r.a, gs.y - r.y).min()) if len(gs) else 99.0
+                    if d > MARK_FT:
+                        open_d.append((d, r))
+                    else:
+                        marked += 1
+                if open_d:
+                    d, r = max(open_d, key=lambda z: z[0])
+                    hits['mark'].append((t, min(d, 30.0), {'open_ft': round(d) if d < 99 else None, 'n_open': len(open_d), 'at': [round(r.a), round(r.y)]}))
+                elif marked >= 1:
+                    hits['g_mark'].append((t, float(marked), {'marked': marked}))
 
         # ---- good plays. Presence checks: only sure-colored players of ours count, so a wrong color can't invent one.
         if (th.a < -50).sum() >= 2 and visible(t, [(-80, -10), (-80, 10), (-62, 0)]):   # net front covered
