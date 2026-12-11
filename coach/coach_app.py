@@ -126,6 +126,7 @@ def update(game_id: str, relearn: bool = True) -> dict:
     try:
         vol.reload()
         cfg = json.loads((cd / "config.json").read_text())
+        cfg["near_y"] = json.loads((rd / "meta.json").read_text()).get("near_y") if (rd / "meta.json").exists() else None
         if relearn:
             st(state="running", step="Relearning colors and rebuilding dots")
             modal.Function.from_name("pucktracker-rink", "build").remote(game_id, only_produce=True)
@@ -137,7 +138,10 @@ def update(game_id: str, relearn: bool = True) -> dict:
         team = df.groupby("dot").team.agg(lambda s: s.mode()[0]).to_dict()
         rj = lambda n, dflt: json.loads((rd / n).read_text()) if (rd / n).exists() else dflt
         conf = sureness(rj("dots.json", {}), rj("torso.json", {}), rj("team_fix.json", {}), team)
-        eps, faceoffs = find(df, cams, conf, cfg, cfg.get("ours", "b"))
+        eps, ev = find(df, cams, conf, cfg, cfg.get("ours", "b"))
+        for g in ev["goals"]:
+            g["period"] = period_of(g["t"], cfg)
+        (cd / "events.json").write_text(json.dumps(ev))
         sign = goal_sign_fn(cfg)
 
         M = json.loads((cd / "moments.json").read_text())
@@ -201,7 +205,7 @@ def update(game_id: str, relearn: bool = True) -> dict:
         M["moments"] = sorted(keep + added, key=lambda m: m["t"])
         M["updated"] = time.time()
         (cd / "moments.json").write_text(json.dumps(M, indent=1))
-        res = dict(added=len(added), good_added=n_good, dropped=dropped, kept=len(keep), faceoffs=len(faceoffs),
+        res = dict(added=len(added), good_added=n_good, dropped=dropped, kept=len(keep), faceoffs=len(ev["faceoffs"]), goals=len(ev["goals"]), line_changes=len(ev["changes"]),
                    no_longer_found=[m["id"] for m in keep if not m["still_found"]])
         st(state="done", **res)
         return res

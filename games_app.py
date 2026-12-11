@@ -812,6 +812,7 @@ def web():
             raise HTTPException(404, "No coaching moments for this game yet.")
         d = json.loads(m)
         d["grades"] = json.loads(coach_read(game_id, "grades.json") or b"{}")
+        d["events"] = json.loads(coach_read(game_id, "events.json") or b"{}")   # goals, faceoffs, line changes
         return JSONResponse(d, headers={"Cache-Control": "no-store"})
 
     @api.get("/api/games/{game_id}/coach/img/{n}.png")

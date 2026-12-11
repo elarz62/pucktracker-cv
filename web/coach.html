@@ -46,6 +46,8 @@ textarea{width:100%;min-height:52px;font:14px var(--body);color:var(--fg);backgr
 .tag{font:600 11px var(--body);text-transform:uppercase;letter-spacing:.05em;padding:2px 6px;border-radius:4px;border:1px solid var(--line);color:var(--muted)}
 .tag.gone{border-color:var(--meh);color:var(--meh)}
 .tag.good{border-color:#1f9d55;color:#fff;background:#1f9d55}
+.goals{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;font-size:14px;color:var(--muted)}
+.goals button{font:600 13px var(--body);padding:4px 8px}
 #upd[disabled]{opacity:.6;cursor:progress}
 .ustat{font-size:13px;color:var(--muted);max-width:40ch}
 .tally{font-size:14px;color:var(--muted)}
@@ -60,6 +62,7 @@ select{font:14px var(--body);padding:4px 8px;border-radius:6px;border:1px solid 
     <div class="now" id="nowTitle">Pick a moment</div>
     <video id="vid" preload="metadata" playsinline controls></video>
     <div class="ctl"><button id="replay">Replay clip</button><label><input type="checkbox" id="slow"> Half speed</label><span class="tally" id="tally"></span></div>
+    <div class="goals" id="goals" hidden></div>
   </section>
   <section class="list" id="list" aria-label="Moments"></section>
 </div>
@@ -90,8 +93,18 @@ async function grade(m,g,note,el){
     el.querySelectorAll('.grade button').forEach(b=>b.setAttribute('aria-pressed',val!==null&&b.dataset.g===val)); el.querySelector('.saved').textContent=val===null?'Grade cleared':'Saved'; tally()}
   catch(_){el.querySelector('.saved').textContent='Could not save. Try again.'}
 }
+function renderGoals(){
+  // Likely goals: center-ice faceoffs that aren't period starts. Clip = the 25 s of play before the faceoff stoppage.
+  const box=document.getElementById('goals'), G=(DATA.events&&DATA.events.goals)||[];
+  box.hidden=!G.length; if(!G.length) return;
+  const who={us:'likely ours',them:'likely theirs'};
+  box.innerHTML='<span title="Found from center-ice faceoffs that are not period starts. Check them on video.">Likely goals:</span>';
+  G.forEach((g,i)=>{const b=document.createElement('button'); b.textContent=`${fmt(g.t)}${who[g.scored_by]?' · '+who[g.scored_by]:''}`;
+    b.onclick=()=>play({id:-1-i,period:g.period||'',t:g.t,start:Math.max(0,g.t-40),end:g.t+3,title:'Likely goal, play before the faceoff'}); box.appendChild(b)});
+}
 function render(){
   document.getElementById('note').textContent=DATA.note||'';
+  renderGoals();
   list.innerHTML='';
   for(const m of DATA.moments){
     const g=(DATA.grades||{})[m.id];

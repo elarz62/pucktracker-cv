@@ -62,9 +62,103 @@ def load_rows(minutes):
     return pd.DataFrame(rows, columns=['t', 'dot', 'x', 'y', 'team', 'held']), cams
 
 
+def _segments(times, join_s, min_s):
+    segs = []
+    for x in times:
+        if segs and x - segs[-1][1] <= join_s:
+            segs[-1][1] = x
+        else:
+            segs.append([x, x])
+    return [(float(a), float(b)) for a, b in segs if b - a >= min_s]
+
+
+def game_events(df, cfg):
+    """Faceoffs, goals and line changes from the dots (Eric 2026-12-11).
+
+    Faceoff: 6+ players within 30 ft of a faceoff spot, nearly still, and the two teams on opposite sides of the
+    spot along the rink (the onside rule), held for 1 s+ (3 s smoothing). Center-ice faceoffs only happen at period
+    starts and after goals, so a center faceoff that isn't the first one after a period break is a likely goal.
+    Line change: a team's dots ending and starting at its bench door (2+ of each inside 10 s); the bench is found
+    per game as the 30 ft stretch of near boards where that team's dots most often start.
+    Returns dict(faceoffs=[(t0, t1, spot)], goals=[{t, scored_by}], changes=[(t0, t1, team)])."""
+    D = df[df.team.isin(['w', 'b'])].copy()
+    D['q'] = np.round(D.t / STEP).astype(int)
+    D = D.sort_values(['dot', 't']).drop_duplicates(['dot', 'q'])
+    dt = D.groupby('dot').t.diff()
+    D['sp'] = np.hypot(D.groupby('dot').x.diff() / dt, D.groupby('dot').y.diff() / dt)
+    D['sp'] = D.groupby('dot').sp.transform(lambda z: z.rolling(3, min_periods=1, center=True).mean())
+    rows = []
+    for q, F in D.groupby('q'):
+        X, Y, T, V = F.x.values, F.y.values, F.team.values, F.sp.values
+        best = (0, 0.0, np.nan, -1)
+        for k, (sx, sy) in enumerate(SPOTS):
+            c = np.hypot(X - sx, Y - sy) < 30
+            w, b = X[c & (T == 'w')] - sx, X[c & (T == 'b')] - sx
+            if c.sum() < 6 or len(w) < 2 or len(b) < 2:
+                continue
+            split = max(((w < 2).mean() + (b > -2).mean()) / 2, ((w > -2).mean() + (b < 2).mean()) / 2)
+            if (c.sum(), split) > best[:2]:
+                best = (int(c.sum()), float(split), float(np.nanmedian(V[c])), k)
+        rows.append((q * STEP,) + best)
+    S = pd.DataFrame(rows, columns=['t', 'n', 'split', 'sp', 'spot']).set_index('t')
+    r = S.rolling(12, min_periods=6, center=True)
+    ok = (r.n.median() >= 6) & (r.split.mean() >= 0.85) & (r.sp.mean() < 3.5)
+    faceoffs = []
+    for a, b in _segments(S.index[ok.values], 3, 1):
+        spot = int(S.loc[a:b].spot.mode()[0])
+        faceoffs.append((round(a - 2, 2), round(b + 0.5, 2), spot))
+    # goals: center faceoffs minus the first after the game start and each period break
+    b1, b2 = cfg['breaks']
+    centers = [f for f in faceoffs if f[2] == 0]
+    merged = []
+    for f in centers:
+        if merged and f[0] - merged[-1][1] < 15:
+            merged[-1] = (merged[-1][0], f[1], 0)
+        else:
+            merged.append(f)
+    starts = set()
+    for brk in (0, b1, b2):
+        after = [f for f in merged if f[1] > brk]
+        if after:
+            starts.add(after[0])
+    sign = goal_sign_fn(cfg)
+    goals = []
+    for f in merged:
+        if f in starts:
+            continue
+        W = D[(D.t > f[0] - 40) & (D.t < f[0] - 10)]   # where play was before the stoppage
+        side = None
+        if len(W) and abs(W.x.mean()) >= 25:
+            ours_net = float(sign(np.array([f[0]]))[0]) * 89
+            side = 'them' if np.sign(W.x.mean()) == np.sign(ours_net) else 'us'
+        goals.append({'t': round(f[0], 1), 'scored_by': side})
+    # line changes at each team's bench door
+    g = D.groupby('dot')
+    life = g.agg(t0=('t', 'min'), t1=('t', 'max'), team=('team', lambda z: z.mode()[0]))
+    life = life.join(D.loc[g.t.idxmin(), ['dot', 'x', 'y']].set_index('dot').add_prefix('s'))
+    life = life.join(D.loc[g.t.idxmax(), ['dot', 'x', 'y']].set_index('dot').add_prefix('e'))
+    life = life[life.t1 - life.t0 > 2]
+    near = float(cfg.get('near_y') or -40) + 10
+    changes = []
+    for team in ('w', 'b'):
+        L = life[life.team == team]
+        sx = L[L.sy < near].sx.values
+        if len(sx) < 10:
+            continue
+        lo = max(range(-90, 61, 5), key=lambda a: int(((sx >= a) & (sx < a + 30)).sum()))
+        door = lambda x: (x >= lo) & (x < lo + 30)
+        births = np.sort(L[(L.sy < near) & door(L.sx)].t0.values)
+        deaths = np.sort(L[(L.ey < near) & door(L.ex)].t1.values)
+        hit = [t for t in np.arange(0, float(D.t.max()), 1.0)
+               if ((births >= t) & (births < t + 10)).sum() >= 2 and ((deaths >= t - 5) & (deaths < t + 10)).sum() >= 2]
+        changes += [(round(a - 5, 1), round(b + 15, 1), team) for a, b in _segments(hit, 10, 0)]
+    return dict(faceoffs=faceoffs, goals=goals, changes=sorted(changes))
+
+
 def find(df, cams, conf, cfg, ours='b'):
-    """Returns (episodes per kind, faceoffs)."""
+    """Returns (episodes per kind, game events from game_events)."""
     them = 'w' if ours == 'b' else 'b'
+    ev = game_events(df, cfg)
     sign = goal_sign_fn(cfg)
     cam_t = np.array([c[0] for c in cams])
     df = df[df.team.isin([ours, them])].copy()
@@ -84,36 +178,25 @@ def find(df, cams, conf, cfg, ours='b'):
     df['dnet'] = np.hypot(df.a - own, df.y)
     df = df.drop(df[df.dnet < 18].sort_values('dnet').drop_duplicates(['q', 'team']).index)
 
-    # faceoffs and stoppages
+    # stoppages: p90 speed tells whether play went on between an episode and the next faceoff
     ser = []
     for q, F in df[df.held == 0].groupby('q'):
-        P, sp = F[['x', 'y']].values, F.sp.values
-        fo = max(int(((np.hypot(P[:, 0] - sx, P[:, 1] - sy) < 25) & (sp < 3)).sum()) for sx, sy in SPOTS)
-        ser.append((q * STEP, fo, np.nanmedian(sp) if len(sp) else 0, np.nanpercentile(sp, 90) if np.isfinite(sp).any() else 0))
-    ser = pd.DataFrame(ser, columns=['t', 'fo', 'med', 'p90']).set_index('t')
-    r2 = ser.rolling(8, min_periods=4)
-    is_fo = ((r2.fo.min() >= 7) & (r2.med.mean() < 3)).values
-    P90 = r2.p90.mean()
-    fo_t = ser.index.values[is_fo]
-    faceoffs, i = [], 0
-    while i < len(fo_t):
-        j = i
-        while j + 1 < len(fo_t) and fo_t[j + 1] - fo_t[j] < 3:
-            j += 1
-        faceoffs.append((round(float(fo_t[i]) - 2, 2), round(float(fo_t[j]) + 0.5, 2)))
-        i = j + 1
+        sp = F.sp.values
+        ser.append((q * STEP, np.nanpercentile(sp, 90) if np.isfinite(sp).any() else 0))
+    ser = pd.DataFrame(ser, columns=['t', 'p90']).set_index('t')
+    P90 = ser.p90.rolling(8, min_periods=4).mean()
+    faceoffs = [(a, b) for a, b, _ in ev['faceoffs']]
+    changes = [(a, b) for a, b, _ in ev['changes']]                      # either team changing
+    our_changes = [(a, b) for a, b, team in ev['changes'] if team == ours]   # for 'sneak': a fresh one of theirs behind our D still counts
 
-    def stopped(t0, t1):
-        if any(a < t1 and b > t0 for a, b in faceoffs):
+    def stopped(t0, t1, kind=None):
+        if any(a < t1 and b > t0 for a, b in faceoffs + (our_changes if kind == 'sneak' else changes)):
             return True
-        prev = [b for a, b in faceoffs if b <= t0]
-        if prev and t0 - prev[-1] < 15:
-            return False
         nxt = [a for a, b in faceoffs if a >= t1]
         if not nxt or nxt[0] - t1 > 20:
             return False
         between = P90[(P90.index >= t1) & (P90.index <= nxt[0])]
-        return not (between >= 14).any()
+        return not (between >= 15).any()
 
     def visible(t, pts):
         i = int(np.clip(np.searchsorted(cam_t, t), 0, len(cam_t) - 1))
@@ -203,7 +286,7 @@ def find(df, cams, conf, cfg, ours='b'):
                 if mind >= 15:
                     hits['g_space'].append((t, mind - 15, {'n': int(len(P)), 'closest_ft': round(mind)}))
 
-    def episodes(h, min_s, gap_s=1.0):
+    def episodes(h, min_s, kind=None, gap_s=1.0):
         out, cur = [], []
         for t, s, info in sorted(h, key=lambda z: z[0]):
             if cur and t - cur[-1][0] > gap_s:
@@ -215,9 +298,9 @@ def find(df, cams, conf, cfg, ours='b'):
         eps = []
         for e in out:
             d = e[-1][0] - e[0][0] + STEP
-            if d >= min_s and not stopped(e[0][0], e[-1][0] + STEP):
+            if d >= min_s and not stopped(e[0][0], e[-1][0] + STEP, kind):
                 eps.append({'t0': round(e[0][0], 2), 't1': round(e[-1][0] + STEP, 2), 'dur': round(d, 1),
                             'sev': round(float(np.mean([z[1] for z in e])), 1), 'info': e[len(e) // 2][2]})
         return eps
 
-    return {k: episodes(v, MIN[k]) for k, v in hits.items()}, faceoffs
+    return {k: episodes(v, MIN[k], k) for k, v in hits.items()}, ev
