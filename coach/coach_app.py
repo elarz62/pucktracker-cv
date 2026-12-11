@@ -12,10 +12,11 @@ image = (modal.Image.debian_slim(python_version="3.11").apt_install("fonts-dejav
          .pip_install("numpy==2.1.3", "pandas==2.2.3", "matplotlib==3.9.2", "pillow==11.0.0")
          .add_local_file(pathlib.Path(__file__).parent / "finders.py", "/root/finders.py"))
 
-KINDS = ("bunch", "net", "width", "high", "sneak", "mark")   # the rush finders (gap, backcheck) stay off: not trustworthy yet
-GOOD = ("g_net", "g_width", "g_high", "g_space", "g_mark")   # good plays (Eric 2026-12-09)
+KINDS = ("bunch", "net", "width", "high", "sneak", "mark", "weak")   # the rush finders (gap, backcheck) stay off: not trustworthy yet
+GOOD = ("g_net", "g_width", "g_high", "g_space", "g_mark", "g_weak")   # good plays (Eric 2026-12-09)
 # The players at their blue line are our D, not forwards (Eric 2026-12-11), so the blue-line finders are named for the D.
 LABEL = {"bunch": "Bunching", "net": "Net front", "width": "Width", "high": "Nobody at the points", "sneak": "Behind our D", "mark": "Man, you, net", "g_mark": "Man, you, net covered",
+         "weak": "Weak side collapsed", "g_weak": "Weak side holds the middle",
          "g_net": "Net front covered", "g_width": "Three lanes", "g_high": "D holds the line", "g_space": "Good spacing"}
 OLD_LABEL = {"Nobody high": "high", "High forward": "g_high"}
 NEW_MAX = 6
@@ -71,6 +72,17 @@ def text(kind, e, period):
                     saw=f"Our zone, period {period}. For about {d} seconds one of their players stands in our slot and {far}.",
                     why="A player alone in front of our net gets a free shot or a rebound. Most goals at this age come from right there.",
                     cue="Man, you, net: find a player in front of our net and stay between him and the net, stick on his stick.")
+    if kind == "weak":
+        far = f"our closest player is about {i['open_ft']} ft from him" if i.get("open_ft") else "none of ours is near him"
+        return dict(title="Weak side collapsed: everyone went to the puck",
+                    saw=f"Our zone, period {period}. For about {d} seconds the puck is on one side and all of our players are over there with it. One of their players sits alone on the far side near our net, and {far}.",
+                    why="When everyone goes to the puck, one pass across the ice gives them an open shot. The far side is where goals come from.",
+                    cue="Strong side helps the puck. Weak side stays home: middle of the ice, between their far-side player and our net.")
+    if kind == "g_weak":
+        return dict(title="Weak side holds the middle",
+                    saw=f"Our zone, period {period}. For about {d} seconds the puck is on one side and one of ours stays on the far half of the slot, near their weak-side player.",
+                    why="Staying home on the weak side takes away the cross-ice pass and the back-door shot.",
+                    cue="That's the job: weak side stays in the middle and watches the far side.")
     if kind == "g_mark":
         return dict(title="Man, you, net: slot covered",
                     saw=f"Our zone, period {period}. For about {d} seconds every one of their players in our slot has one of ours right beside him, on the net side.",
@@ -106,11 +118,11 @@ def snapshot(path, minute, t, kind, e, g):
     d.text((P(gx, 0)[0] - (70 if g > 0 else -10), P(0, -42.5)[1] + 4), "OUR NET", fill=(31, 95, 214), font=F)
     d.rectangle([P(gx - (4 if g > 0 else 0), 3), P(gx + (0 if g > 0 else 4), -3)], fill=(31, 95, 214))
     hl = (31, 157, 85) if kind.startswith("g_") else (242, 183, 5)
-    if kind in ("bunch", "sneak", "mark"):
+    if kind in ("bunch", "sneak", "mark", "weak"):
         a, y = e["info"]["at"]
         x = -a * g
         d.ellipse([P(x - 15, y + 15), P(x + 15, y - 15)], outline=hl, width=5)
-    elif kind in ("net", "g_net", "g_mark"):
+    elif kind in ("net", "g_net", "g_mark", "g_weak"):
         x0, x1 = sorted([60 * g, 89 * g])
         d.rectangle([P(x0, 12), P(x1, -12)], outline=hl, width=5)
     elif kind in ("high", "g_high"):
@@ -182,7 +194,7 @@ def update(game_id: str, relearn: bool = True) -> dict:
                 dropped += 1
         rank = lambda z: -z[1]["sev"] * z[1]["dur"]
         cands = sorted(((k, e) for k in KINDS for e in eps.get(k, [])), key=rank)
-        top_new = [c for k in ("sneak", "mark") for c in [c for c in cands if c[0] == k][:2]]   # new kinds: make sure Eric sees a couple
+        top_new = [c for k in ("sneak", "mark", "weak") for c in [c for c in cands if c[0] == k][:2]]   # new kinds: make sure Eric sees a couple
         cands = top_new + [c for c in cands if c not in top_new]
         # good plays: the best few of each kind, so one common kind (a forward high) can't fill the list
         good = []
@@ -201,7 +213,7 @@ def update(game_id: str, relearn: bool = True) -> dict:
                 continue
             t = round((e["t0"] + e["t1"]) / 2, 1)
             near = [m for m in keep + added if abs(t - m["t"]) < SPACING]
-            if k in ("sneak", "mark"):   # they show a different player than the moment next to it, so only the same kind blocks it
+            if k in ("sneak", "mark", "weak"):   # they show a different player than the moment next to it, so only the same kind blocks it
                 near = [m for m in near if m["kind"] == LABEL[k]]
             if near:
                 continue

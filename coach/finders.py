@@ -14,7 +14,9 @@ MIN = {'bunch': 3, 'high': 4, 'gap': 0.25, 'net': 3, 'backcheck': 1.5, 'width': 
        # one of theirs slips out of their zone behind our defense (Eric 2026-12-11)
        'sneak': 1.5,
        # man-you-net (Eric 2026-12-11, 10U basics): one of theirs in front of our net with none of ours goal side of him
-       'mark': 1.5, 'g_mark': 2}
+       'mark': 1.5, 'g_mark': 2,
+       # strong side / weak side (Eric 2026-12-11, 10U foundation)
+       'weak': 1.5, 'g_weak': 2}
 MARK_FT = 12   # a defender this close and closer to our net counts as marking him
 SNEAK_BEHIND = 8    # ft behind our last skater
 SNEAK_FROM = 8      # s: the player must have been in their own zone this recently
@@ -289,6 +291,25 @@ def find(df, cams, conf, cfg, ours='b'):
                     hits['mark'].append((t, min(d, 30.0), {'open_ft': round(d) if d < 99 else None, 'n_open': len(open_d), 'at': [round(r.a), round(r.y)]}))
                 elif marked >= 1:
                     hits['g_mark'].append((t, float(marked), {'marked': marked}))
+
+        # strong side / weak side in our zone. The puck side is where the play is packed: the densest 20 ft group of
+        # all skaters in our end (the camera tilt is too flat to say which side of the ice it aims at).
+        P = F[F.a < -25][['a', 'y']].values
+        if len(P) >= 5 and (maybe_us.a < -25).sum() >= 4:
+            cnt = (np.hypot(*(P[:, None, :] - P[None, :, :]).transpose(2, 0, 1)) < 20).sum(1)
+            ca_, cy = P[cnt == cnt.max()].mean(0)
+            if ca_ < -40 and abs(cy) >= 10:
+                sd = np.sign(cy)
+                ours_z = maybe_us[maybe_us.a < -25]
+                th_all = F[(F.team == them) & (F.a < -40) & (F.y * sd < -5)]   # any color sureness: ours are checked loosely too
+                if len(th_all) and visible(t, [(-60, -sd * 25), (-80, -sd * 15)]):
+                    w = th_all.iloc[int(np.argmin(np.hypot(th_all.a + 89, th_all.y)))]
+                    near = float(np.hypot(ours_z.a - w.a, ours_z.y - w.y).min()) if len(ours_z) else 99.0
+                    weak_slot = ours_z[(ours_z.a < -50) & (ours_z.a > -82) & (ours_z.y * sd <= 2) & (ours_z.y * sd > -20)]
+                    if near > 15 and not len(weak_slot):   # everyone of ours over on the puck side, their far-side player alone
+                        hits['weak'].append((t, min(near, 30.0), {'n': int((ours_z.y * sd > -3).sum()), 'open_ft': round(near) if near < 99 else None, 'at': [round(w.a), round(w.y)]}))
+                    elif len(us[(us.a < -50) & (us.a > -82) & (us.y * sd <= 2) & (us.y * sd > -20)]):   # sure-colored one of ours holds the weak side of the slot
+                        hits['g_weak'].append((t, float(len(th_all)), {'their_weak': int(len(th_all))}))
 
         # ---- good plays. Presence checks: only sure-colored players of ours count, so a wrong color can't invent one.
         if (th.a < -50).sum() >= 2 and visible(t, [(-80, -10), (-80, 10), (-62, 0)]):   # net front covered
