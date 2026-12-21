@@ -756,6 +756,10 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         # Not ice_y_min: that one hides near-board line samples from the camera fit, and used here it dropped
         # every kid within 12 ft of the near boards (Eric, Nov 29).
         tr = tr[(tr.y2 < 1072) & (tr.Y >= cfg.get("dot_y_min", -W - 1.5))]
+        # bench doors: coaches and kids leaning over the near boards map just inside the ice there
+        # (Methuen: x -34..-20 and 12..32, y < -35; fans at the netting -60..-42). Each zone is [x0, x1, y_max].
+        for x0, x1, ymx in cfg.get("bench_zones", []):
+            tr = tr[~((tr.X >= x0) & (tr.X <= x1) & (tr.Y < ymx))]
         for tid, gq in tr.sort_values("mt").groupby("track_id"):
             if len(gq) < 2:
                 continue

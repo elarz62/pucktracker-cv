@@ -659,7 +659,9 @@ def make_sort_pool(game_id: str, n: int = 600, keep: bool = False) -> dict:
     # keep: after a re-check rebuild, players already in the pool stay (sorted ones keep their place)
     kept = []
     if keep and (gdir(game_id) / "sort" / "pool.json").exists():
-        kept = [e["track"] for e in json.loads((gdir(game_id) / "sort" / "pool.json").read_text()) if cnt.get(e["track"], 0) >= 3]
+        # players already sorted stay; unsorted ones stay only if they are still on the ice in this rink build
+        kept = [e["track"] for e in json.loads((gdir(game_id) / "sort" / "pool.json").read_text())
+                if cnt.get(e["track"], 0) >= 3 and (e["track"] in hand or e["track"] in on_ice)]
         kept = list(dict.fromkeys(kept))
     cand = [k for k in on_ice if k not in tags and k not in fx and k not in hand and k not in kept and cnt.get(k, 0) >= 3]
     rng = np.random.default_rng(0)
