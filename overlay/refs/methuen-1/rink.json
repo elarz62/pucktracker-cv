@@ -400,5 +400,8 @@
  "calib_gate": [
   "blue",
   "far"
- ]
+ ],
+ "dot_y_min": -40.0,
+ "near_boards_y": -40.0,
+ "goal_map": 82.5
 }
