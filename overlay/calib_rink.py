@@ -45,12 +45,15 @@ def Hcam(r, f, C):
     return K @ Rot.from_rotvec(r).as_matrix() @ np.array([[1, 0, -C[0]], [0, 1, -C[1]], [0, 0, -C[2]]])
 
 
-def world(dims):
-    """Line samples in rink feet, by mask: red (center line, goal lines), blue (blue lines), far (far boards)."""
+def world(dims, goal_lines=True):
+    """Line samples in rink feet, by mask: red (center line, goal lines), blue (blue lines), far (far boards).
+    goal_lines=False leaves the goal lines out (rinks where they are too faint or too far off to see)."""
     b, g = dims["blue"], dims["goal"]
     ys = np.arange(-W, W + .01, 1.0)
     yg = np.arange(-W + 12, W - 12 + .01, 1.0)
     xf = np.linspace(-(g - 15), g - 15, 149)
+    if not goal_lines:
+        yg = yg[:0]
     return {"red": np.r_[np.c_[np.zeros_like(ys), ys], np.c_[np.full_like(yg, g), yg], np.c_[np.full_like(yg, -g), yg]],
             "blue": np.r_[np.c_[np.full_like(ys, b), ys], np.c_[np.full_like(ys, -b), ys]],
             "far": np.c_[xf, np.full_like(xf, W)]}
@@ -150,17 +153,33 @@ def main(frdir, seedf, outdir):
             break
         n, i, j, H = best
         if i in done:
-            x[j] = pose_from_H(x[i], H @ Hcam(x[i, :3], x[i, 3], C))
-            done.add(j)
+            new, xn = j, pose_from_H(x[i], H @ Hcam(x[i, :3], x[i, 3], C))
         else:
-            x[i] = pose_from_H(x[j], np.linalg.inv(H) @ Hcam(x[j, :3], x[j, 3], C))
-            done.add(i)
+            new, xn = i, pose_from_H(x[j], np.linalg.inv(H) @ Hcam(x[j, :3], x[j, 3], C))
+        if not 300 < xn[3] < 3000:      # a bad match (players crowding the lens) gives a nonsense zoom: skip that pair
+            del pairs[(i, j)]
+            continue
+        x[new] = xn
+        done.add(new)
     use = sorted(done)
     print("initialized", len(use), "of", N)
+    # drop pairs that disagree badly with the starting poses (wrong matches)
+    for (i, j) in list(pairs):
+        if i not in done or j not in done:
+            continue
+        a, b = pairs[(i, j)][:2]
+        ray = np.c_[(undist(a, k1, k2) - [960, 540]) / x[i, 3], np.ones(len(a))] @ Rot.from_rotvec(x[i, :3]).as_matrix()
+        c = ray @ Rot.from_rotvec(x[j, :3]).as_matrix().T
+        e = np.full(len(a), 1e9)
+        okz = c[:, 2] > 1e-3
+        e[okz] = np.linalg.norm(dist(c[okz, :2] / c[okz, 2:] * x[j, 3] + [960, 540], k1, k2) - b[okz], axis=1)
+        if np.median(e) > 80:
+            del pairs[(i, j)]
+    print("pairs kept", len(pairs))
     idx = {f: n for n, f in enumerate(use)}
     pr = [(i, j, v) for (i, j), v in pairs.items() if i in idx and j in idx]
     # line samples per frame, chosen at the initial pose (only points in view)
-    WM = world(dims)
+    WM = world(dims, cfg.get("calib_goal", True))
     ymin = cfg.get("ice_y_min", -W - 1)
     vis = {}
     for f in use:
@@ -183,7 +202,7 @@ def main(frdir, seedf, outdir):
 
     def resid(v):
         Cv, k1v, k2v, dv, X = unpack(v)
-        WMv = world(dv)
+        WMv = world(dv, cfg.get("calib_goal", True))
         out = []
         for f in use:
             r_, f_ = X[idx[f], :3], X[idx[f], 3]
@@ -235,7 +254,7 @@ def main(frdir, seedf, outdir):
     Cv, k1v, k2v, dv, X = unpack(sol.x)
     print("C", Cv.round(2), "k1", round(k1v, 4), "k2", round(k2v, 4), "dims", {k: round(v, 2) for k, v in dv.items()})
     # per-frame line fit (median px) and refs
-    WMv = world(dv)
+    WMv = world(dv, cfg.get("calib_goal", True))
     q = {}
     for f in use:
         row_ = []
@@ -265,7 +284,7 @@ def main(frdir, seedf, outdir):
     for f in use[:: max(1, len(use) // 24)][:24]:
         im = imgs[f].copy()
         for key, col in (("red", (0, 0, 255)), ("blue", (255, 80, 0)), ("far", (0, 220, 255))):
-            P = world(dv)[key]
+            P = world(dv, cfg.get("calib_goal", True))[key]
             p, ok = project(P, Cv, X[idx[f], :3], X[idx[f], 3], k1v, k2v)
             for pt in p[ok]:
                 if 0 <= pt[0] < 1920 and 0 <= pt[1] < 1080:

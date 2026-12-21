@@ -14,5 +14,9 @@
  "Haverhill_Valley_Forum_Gold_Rink": {
   "name": "Haverhill Valley Forum Gold Rink",
   "refs": "haverhill-gold"
+ },
+ "Methuen_High_School_Ice_Rink_Rink_1": {
+  "name": "Methuen High School Rink 1",
+  "refs": "methuen-1"
  }
 }
