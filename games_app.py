@@ -788,6 +788,12 @@ def web():
         check(req)
         return HTMLResponse((pathlib.Path("/root/web") / "coach.html").read_text())
 
+    def rink_built(game_id: str) -> bool:
+        try:
+            return any(e.path.endswith("meta.json") for e in vol.listdir(f"games/{game_id}/rink"))
+        except Exception:
+            return False
+
     def coach_read(game_id: str, name: str):
         try:
             return b"".join(vol.read_file(f"games/{game_id}/coach/{name}"))
@@ -796,11 +802,11 @@ def web():
 
     @api.get("/api/coach/games")
     def coach_games(req: Request):
-        """Games that have coaching moments."""
+        """Games that have coaching moments, or a rink view to look for them in (Update sets a new game up)."""
         check(req)
         out = []
         for gid in game_ids():
-            if coach_read(gid, "moments.json") is not None:
+            if coach_read(gid, "moments.json") is not None or rink_built(gid):
                 out.append({"id": gid, "title": (load_game(gid) or {}).get("title", gid)})
         return out
 
@@ -809,7 +815,9 @@ def web():
         check(req)
         m = coach_read(game_id, "moments.json")
         if m is None:
-            raise HTTPException(404, "No coaching moments for this game yet.")
+            if not rink_built(game_id):
+                raise HTTPException(404, "No coaching moments for this game yet.")
+            m = json.dumps({"game": game_id, "moments": [], "new_game": True})
         d = json.loads(m)
         d["grades"] = json.loads(coach_read(game_id, "grades.json") or b"{}")
         d["events"] = json.loads(coach_read(game_id, "events.json") or b"{}")   # goals, faceoffs, line changes
@@ -829,12 +837,13 @@ def web():
     def coach_update(game_id: str, req: Request):
         """Relearn colors, rebuild dots and rerun the finders (coach/coach_app.py); graded moments are kept."""
         check(req)
-        if game_id not in game_ids() or coach_read(game_id, "config.json") is None:
-            raise HTTPException(404, "This game has no coaching setup yet.")
+        if game_id not in game_ids() or (coach_read(game_id, "config.json") is None and not rink_built(game_id)):
+            raise HTTPException(404, "This game has no rink view yet, so there are no dots to look at.")
         s = json.loads(coach_read(game_id, "update.json") or b"{}")
         if s.get("state") == "running" and time.time() - s.get("at", 0) < 15 * 60:
             return {"ok": True, "already": True}
         d = game_dir(game_id) / "coach"
+        d.mkdir(parents=True, exist_ok=True)
         (d / "update.json").write_text(json.dumps({"state": "running", "step": "Starting", "at": time.time()}))
         vol.commit()
         modal.Function.from_name("pucktracker-coach", "update").spawn(game_id)

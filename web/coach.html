@@ -164,6 +164,7 @@ async function load(id,quiet){
   document.getElementById('rinkLink').href=`/rink?game=${encodeURIComponent(id)}`;
   const r=await fetch(`/api/games/${id}/coach`); if(!r.ok){list.textContent='No coaching moments for this game yet.';return}
   DATA=await r.json(); if(!quiet||!vid.src) vid.src=`/video/${id}/master.mp4`; render();
+  if(!DATA.moments.length) list.textContent='No moments for this game yet. Press Update moments to look for them (a few minutes). A new game sets up its periods and our net from where the goalies stand.';
   if(!quiet){clearTimeout(polling); polling=null; fetch(`/api/games/${id}/coach/update`,{cache:'no-store'}).then(r=>r.json()).then(s=>{if(showStatus(s)) polling=setTimeout(poll,5000)}).catch(()=>{})}
 }
 (async()=>{

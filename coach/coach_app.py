@@ -15,6 +15,8 @@ image = (modal.Image.debian_slim(python_version="3.11").apt_install("fonts-dejav
 KINDS = ("bunch", "net", "width", "high", "sneak", "mark", "weak")   # the rush finders (gap, backcheck) stay off: not trustworthy yet
 GOOD = ("g_net", "g_width", "g_high", "g_space", "g_mark", "g_weak")   # good plays (Eric 2026-12-09)
 # The players at their blue line are our D, not forwards (Eric 2026-12-11), so the blue-line finders are named for the D.
+NOTE = ("Found by pattern finders on the dots, with template text; not yet checked on video. Periods and our net come from "
+        "where our goalie stands. Possession is not known (no puck tracking).")
 LABEL = {"bunch": "Bunching", "net": "Net front", "width": "Width", "high": "Nobody at the points", "sneak": "Behind our D", "mark": "Man, you, net", "g_mark": "Man, you, net covered",
          "weak": "Weak side collapsed", "g_weak": "Weak side holds the middle",
          "g_net": "Net front covered", "g_width": "Three lanes", "g_high": "D holds the line", "g_space": "Good spacing"}
@@ -138,6 +140,50 @@ def snapshot(path, minute, t, kind, e, g):
     im.save(path)
 
 
+def auto_config(rd, ours):
+    """Periods and our net from where the goalies stand (no hand setup needed for a new game).
+    Goalie dots inside their goalie spans at |x| >= 60 vote for the side of our net (our color at our net,
+    theirs at the other); the two breaks are the split that best fits "our net on one side, then the
+    other, then back", each moved to the middle of the goalie-free gap around it (the intermission)."""
+    import numpy as np
+    meta = json.loads((rd / "meta.json").read_text())
+    spans = meta.get("goalie_spans", {})
+    T, S = [], []
+    for f in rd.glob("[0-9]*.json"):
+        for fr in json.loads(f.read_text())["frames"]:
+            t = fr[0]
+            for p in fr[1]:
+                sp = spans.get(str(p[0]))
+                if not sp or abs(p[1]) < 60 or p[3] not in "wb" or not any(a <= t <= b for a, b, _ in sp):
+                    continue
+                T.append(t)
+                S.append(np.sign(p[1]) * (1 if p[3] == ours else -1))
+    if len(T) < 200:
+        raise ValueError("too few goalie sightings to find the periods")
+    o = np.argsort(T)
+    T, S = np.array(T)[o], np.array(S)[o]
+    c = np.r_[0, np.cumsum(S)]
+    grid = np.arange(300, meta["duration"] - 300, 10)
+    idx = np.searchsorted(T, grid)
+    best = None
+    for i in range(len(grid)):
+        for j in range(i + 60, len(grid)):
+            v = c[idx[i]] - (c[idx[j]] - c[idx[i]]) + (c[-1] - c[idx[j]])
+            for s in (1, -1):
+                if best is None or s * v > best[0]:
+                    best = (s * v, grid[i], grid[j], s)
+    sc, b1, b2, s = best
+
+    def mid_gap(b):
+        w = T[(T > b - 150) & (T < b + 150)]
+        if len(w) < 2:
+            return int(b)
+        k = int(np.argmax(np.diff(w)))
+        return int(round((w[k] + w[k + 1]) / 2))
+    return {"ours": ours, "breaks": [mid_gap(b1), mid_gap(b2)], "p1_sign": int(s),
+            "source": f"auto from goalie positions, {round((sc / len(S) + 1) / 2 * 100)}% of goalie sightings agree"}
+
+
 @app.function(image=image, volumes={str(DATA): vol}, cpu=2, memory=8192, timeout=30 * 60)
 def update(game_id: str, relearn: bool = True) -> dict:
     sys.path.insert(0, "/root")
@@ -148,6 +194,14 @@ def update(game_id: str, relearn: bool = True) -> dict:
     st = lambda **k: ((cd / "update.json").write_text(json.dumps({"at": time.time(), **k})), vol.commit())
     try:
         vol.reload()
+        cd.mkdir(parents=True, exist_ok=True)
+        if not (cd / "config.json").exists():   # new game: set itself up from the goalies (Eric 2026-12-21)
+            st(state="running", step="Finding periods and our net from the goalies")
+            g = json.loads((DATA / "games" / game_id / "game.json").read_text())
+            ours = "b" if str(g.get("team_color", "white")).startswith("b") else "w"
+            (cd / "config.json").write_text(json.dumps(auto_config(rd, ours)))
+        if not (cd / "moments.json").exists():
+            (cd / "moments.json").write_text(json.dumps({"game": game_id, "note": NOTE, "moments": [], "updated": time.time()}))
         cfg = json.loads((cd / "config.json").read_text())
         cfg["near_y"] = json.loads((rd / "meta.json").read_text()).get("near_y") if (rd / "meta.json").exists() else None
         if relearn:

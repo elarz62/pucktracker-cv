@@ -120,6 +120,7 @@ def process(game_id: str, pad: float = 15.0) -> dict:
             mark("sort", "running")
             fn("pucktracker-teammodel", "make_sort_pool").remote(game_id)
             mark("sort", "done")
+            start_coach(game_id)
         else:
             note = "New rink: the camera needs a one-time setup before the rink view works."
             mark("rink", "skipped", note)
@@ -263,6 +264,14 @@ def untangle(game_id: str, rebuild: bool = True) -> dict:
     return res
 
 
+def start_coach(game_id: str):
+    """First look for coaching moments once the rink view exists (sets up periods and our net by itself)."""
+    try:
+        fn("pucktracker-coach", "update").spawn(game_id, relearn=False)
+    except Exception as e:
+        print("coach update not started:", e)
+
+
 @app.function(image=image, volumes={str(DATA): vol}, timeout=4 * 3600)
 def finish_rink(game_id: str) -> dict:
     """After a new rink's camera is set up (overlay/refs/rinks.json + refs folder, rink app redeployed):
@@ -310,6 +319,7 @@ def finish_rink(game_id: str) -> dict:
     mark("sort", "running")
     fn("pucktracker-teammodel", "make_sort_pool").remote(game_id)
     mark("sort", "done")
+    start_coach(game_id)
     status["state"] = "done"
     status["finished"] = time.time()
     (d / "status.json").write_text(json.dumps(status))
