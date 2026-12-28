@@ -724,6 +724,26 @@ def web():
             raise HTTPException(400)
         rd = game_dir(game_id) / "rink"
         rj = lambda n: json.loads(rink_read(game_id, n) or b"{}")
+        t = body.get("t")
+        t = float(t) if isinstance(t, (int, float)) else None
+
+        def log_fix(tracks):
+            """One file per click (never overwritten by another click), with the video time, so the next build
+            can cut a track the tracker handed from one person to another where its fixes change color."""
+            import time as time_, uuid
+            if rink_read(game_id, "team_fix_base.json") is None:   # fixes from before the log, kept as they were
+                (rd / "team_fix_base.json").write_bytes(rink_read(game_id, "team_fix.json") or b"{}")
+            (rd / "fixlog").mkdir(parents=True, exist_ok=True)
+            (rd / "fixlog" / f"{time_.time_ns()}_{uuid.uuid4().hex[:6]}.json").write_text(json.dumps(
+                {"tracks": tracks, "team": team, "t": t, "dot": int(dot), "built": body.get("built"), "at": time_.time()}))
+
+        def alive(tracks):
+            """Only the dot's tracks that are on screen at the click (a dot links several tracks over time)."""
+            sp = rj("track_spans.json")
+            if t is None or not sp:
+                return tracks
+            on = [k for k in tracks if k in sp and sp[k][0] - 1.0 <= t <= sp[k][1] + 1.0]
+            return on or tracks
         # dot numbers change with every rebuild: a click from a page showing an older build would land on
         # a different kid, so refuse it and let the page reload the current dots
         built = rj("meta.json").get("built")
@@ -735,7 +755,9 @@ def web():
             if prev.get("built") is None or abs(float(body["built"]) - float(prev["built"])) > 1e-3 or team == "ng":
                 return JSONResponse({"ok": False, "stale": True}, status_code=409)
             trackfix = rj("team_fix.json")
-            for k in prev["dots"].get(dot, []):
+            tracks = prev["dots"].get(dot, [])
+            log_fix(tracks)
+            for k in tracks:
                 trackfix[k] = team
             (rd / "team_fix.json").write_text(json.dumps(trackfix))
             vol.commit()
@@ -749,7 +771,9 @@ def web():
             (rd / "goalie_fix.json").write_text(json.dumps(sorted(gf)))
         else:
             dotfix[dot] = team
-            for k in dots.get(dot, []):
+            tracks = alive(dots.get(dot, []))
+            log_fix(tracks)
+            for k in tracks:
                 trackfix[k] = team
             (rd / "team_fix.json").write_text(json.dumps(trackfix))
         (rd / "dot_fix.json").write_text(json.dumps(dotfix))

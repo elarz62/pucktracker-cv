@@ -138,6 +138,9 @@ def labels(game_id, jersey):
         if sum(v == c for v in hand.values()) >= 40:
             lab = {k: v for k, v in lab.items() if v != c}
     fx = json.loads((rink / "team_fix.json").read_text()) if (rink / "team_fix.json").exists() else {}
+    # tracks that hold two people (hand-fixed to different colors at different times) teach nothing clean
+    split = json.loads((rink / "split_tracks.json").read_text()) if (rink / "split_tracks.json").exists() else {}
+    fx = {k: v for k, v in fx.items() if k not in split}
     for k, v in fx.items():
         lab[k] = {"x": "other", "r": "ref"}.get(v, "ours" if v == ours_code else "them")
     # goalies: tagged goalie numbers, plus tracks that sat in a crease (from the rink build) until 40 are sorted by hand

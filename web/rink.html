@@ -240,7 +240,7 @@ document.getElementById('notes').innerHTML=`<h3>How to read it</h3>
 <li><b>Solid dots</b> are seen by the tracker in this frame. <b>Faded dots</b> are held: either bridging a short dropout until the same player is picked up again nearby (up to 1.5 s), or parked at the last spot for 1 s after the player is lost.</li>
 <li><b>Fake dots removed:</b> flickers shorter than 0.6 s are dropped, and no more than 8 dots per team are shown, and a second box the tracker puts on part of the same kid is dropped. Two dots are merged only when they sit on top of each other for a full second or more, so players crossing stay separate.</li>
 <li><b>Boxes on video</b> show what the tracker sees, in the dot's color, with the dot's number. Hover a box or a dot to light up its partner. Click a box to fix its team or mark a fan as "Not a player".</li>
-<li><b>Wrong color?</b> Pause and click the dot, then pick the right team, or "Not a player" for a coach or fan. The fix applies to that dot for the whole game and is saved. Fixed dots get a thin green ring, which stays after a Relearn or Retrain: your fixes always win over the model.</li>
+<li><b>Wrong color?</b> Pause and click the dot, then pick the right team, or "Not a player" for a coach or fan. The fix is saved and covers that dot for the whole game. If a dot jumps to another person (a referee skates through, players cross), fix it again where it goes wrong: after the next Relearn each fix holds only for its own stretch, so the two fixes no longer undo each other. Fixed dots get a thin green ring, which stays after a Relearn or Retrain: your fixes always win over the model.</li>
 <li><b>Teaching:</b> use + White dot, + Blue dot and + Puck to place your own markers, drag them around, and turn off "Tracked dots" for a clean board.</li>
 <li><b>When the camera can't be matched to the rink lines</b> (fast pans, faceoffs right under the camera) the dots disappear and the rink says so, instead of guessing.</li>
 <li><b>Accuracy</b> (measured on Sep 26): about 1 ft on the near side and center ice, 2 to 4 ft front to back along the far boards, and end-zone distances are stretched to a standard rink. Turn on "Rink lines on video" to check the fit at any moment.</li>
@@ -444,10 +444,10 @@ function hideMenu(){menu.hidden=true}
 function showMenu(e,id){
   const opts=[['w','White'],['b','Blue'],['r','Referee'],['x','Not a player']];
   if(GOALIES.has(+id)&&!DOTFIX['ng:'+id]) opts.push(['ng','Not a goalie']);
-  menu.innerHTML='<div class="fm-h">This dot is</div>'+opts.map(([k,l])=>`<button data-k="${k}">${l}</button>`).join('');
+  menu.innerHTML=`<div class="fm-h">Dot ${id} is</div>`+opts.map(([k,l])=>`<button data-k="${k}">${l}</button>`).join('');
   menu.style.left=Math.min(e.clientX+8, innerWidth-170)+'px'; menu.style.top=(e.clientY+8+scrollY)+'px'; menu.hidden=false;
   menu.querySelectorAll('button').forEach(b=>b.onclick=async()=>{const k=b.dataset.k; if(k==='ng') DOTFIX['ng:'+id]=1; else DOTFIX[id]=k; hideMenu(); draw();
-    try{const r=await fetch(`/api/games/${GAME}/rink/teamfix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dot:+id,team:k,built:META&&META.built})});
+    try{const r=await fetch(`/api/games/${GAME}/rink/teamfix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dot:+id,team:k,built:META&&META.built,t:shownTime()})});
       if(r.status===409){delete DOTFIX[id]; delete DOTFIX['ng:'+id]; const t=vid.currentTime; await loadGame(GAME); vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true}); document.getElementById('count').textContent='The rink was rebuilt since this page loaded, so that fix was not saved. Dots are refreshed now. Please click it again.'; return}
       if(!r.ok) throw 0;
       const j=await r.json().catch(()=>({})); if(j.rebuilt){const t=vid.currentTime; await loadGame(GAME); vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true}); document.getElementById('count').textContent='Fix saved. The rink was rebuilt since this page loaded, so it shows on the next Relearn.'}}

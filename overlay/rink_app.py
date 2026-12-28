@@ -420,6 +420,10 @@ def color_chunk(game_id: str, part: int, file: str, t0: float, t1: float, fps_sr
 def build(game_id: str, chunk: float = 60.0, link_s: float = 1.5, hold_end_s: float = 1.0, only_produce: bool = False) -> dict:
     import numpy as np
     import pickle
+    try:   # a warm container keeps an old view of the volume: fixes and settings saved since would be missed
+        vol.reload()
+    except Exception as e:
+        print("volume reload skipped:", e)
     game = load_game(game_id)
     out = DATA / "games" / game_id / "rink"
     out.mkdir(parents=True, exist_ok=True)
@@ -627,6 +631,81 @@ def learn_teams(game_id, team, fixes, feats, hmed, colors, out):
     return {**info, "changed": changed}
 
 
+def load_fixes(rk):
+    """Hand color fixes for one game. Fixes from before clicks were logged with a time are in
+    team_fix_base.json (or team_fix.json for games never fixed since). Each click since is its own file in
+    fixlog/, so two clicks at once can't overwrite each other, and carries the video time it was made at.
+    Returns (fixes, timed): fixes is track -> team for the whole track; timed is track -> [(time, team)]
+    for tracks clicked to different colors at different times (the tracker handed the box to another person,
+    Eric 2026-12-28: Dec 20 dot 10 was our skater at the faceoff, then the referee)."""
+    rd = lambda n: json.loads((rk / n).read_text()) if (rk / n).exists() else None
+    fixes = dict(rd("team_fix_base.json") or rd("team_fix.json") or {})
+    log = []
+    if (rk / "fixlog").exists():
+        for f in sorted((rk / "fixlog").glob("*.json")):
+            try:
+                log.append(json.loads(f.read_text()))
+            except Exception:
+                pass
+    log.sort(key=lambda e: e.get("at", 0))
+    timed = {}
+    for e in log:
+        if e.get("team") not in ("w", "b", "r", "x"):
+            continue
+        for k in e.get("tracks", []):
+            if e.get("t") is None:
+                fixes[k] = e["team"]
+                timed.pop(k, None)
+            else:
+                timed.setdefault(k, []).append((float(e["t"]), e["team"]))
+    for k, es in list(timed.items()):
+        if len({tm for _, tm in es}) == 1:   # one color however often clicked: a plain whole-track fix
+            fixes[k] = es[-1][1]
+            del timed[k]
+        else:
+            fixes.pop(k, None)
+    return fixes, timed
+
+
+def fix_pieces(gq, tid, entries, others):
+    """Cut one track where the hand fixes change color. Each cut goes where the box overlaps another box most
+    between the two clicks (that is where trackers swap people), else halfway. Only clicks made while this
+    track was alive count. Returns [(rows, team)]; None when the fixes on this track don't disagree."""
+    import numpy as np
+    lo_, hi_ = gq.mt.iloc[0] - 1.0, gq.mt.iloc[-1] + 1.0
+    ent = sorted(e for e in entries if lo_ <= e[0] <= hi_)
+    runs = []
+    for t_, tm in ent:
+        if runs and runs[-1][2] == tm:
+            runs[-1][1] = t_
+        else:
+            runs.append([t_, t_, tm])
+    if not runs:
+        return None
+    cuts = []
+    for a, b in zip(runs, runs[1:]):
+        cut = (a[1] + b[0]) / 2
+        w = gq[(gq.mt > a[1]) & (gq.mt < b[0])]
+        if len(w):
+            o = others[(others.track_id != tid) & others.frame.isin(w.frame)]
+            m = w[["frame", "mt", "x1", "y1", "x2", "y2"]].merge(o[["frame", "x1", "y1", "x2", "y2"]], on="frame", suffixes=("", "_o"))
+            if len(m):
+                iw = (np.minimum(m.x2, m.x2_o) - np.maximum(m.x1, m.x1_o)).clip(0)
+                ih = (np.minimum(m.y2, m.y2_o) - np.maximum(m.y1, m.y1_o)).clip(0)
+                inter = iw * ih
+                iou = inter / ((m.x2 - m.x1) * (m.y2 - m.y1) + (m.x2_o - m.x1_o) * (m.y2_o - m.y1_o) - inter)
+                if iou.max() >= 0.05:
+                    cut = float(m.mt.values[int(np.argmax(iou.values))])
+        cuts.append(cut)
+    edges = [-1e18] + cuts + [1e18]
+    out = []
+    for r, lo, hi in zip(runs, edges, edges[1:]):
+        sub = gq[(gq.mt >= lo) & (gq.mt < hi)]
+        if len(sub) >= 2:
+            out.append((sub, r[2]))
+    return out
+
+
 def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_life=0.6, merge_ft=3.0, dup_ft=2.0, dup_share=0.9, dup_min_s=1.0, cap={'w': 8, 'b': 8, 'r': 3}):
     import numpy as np
     import pandas as pd
@@ -705,8 +784,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             team[key] = "b" if is_b else ("r" if tall else "w")
     # team fixes made by clicking dots on the /rink page (track key "part:tid" -> team)
     (out / "rules_team.json").write_text(json.dumps({f"{k[0]}:{k[1]}": v for k, v in team.items()}))
-    fixp = DATA / "games" / game_id / "rink" / "team_fix.json"
-    fixes = json.loads(fixp.read_text()) if fixp.exists() else {}
+    fixes, timed = load_fixes(DATA / "games" / game_id / "rink")
     learn = learn_teams(game_id, team, fixes, feats, hmed, colors or {}, out)
     for k_, v_ in learn.pop("changed").items():
         team[k_] = v_
@@ -717,6 +795,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     ymed = {key: float(np.median(np.array(v)[:, 2])) for key, v in feats.items()}
     # project all tracks
     segs = []
+    spans, split_keys, eff = {}, {}, {}   # track time spans; tracks cut by hand fixes; their longest piece's color
     for i, p in enumerate(game["parts"]):
         stem = pathlib.Path(p["file"]).stem
         tr = pd.read_csv(DATA / "out" / stem / "tracks.csv", usecols=["frame", "track_id", "x1", "y1", "x2", "y2"])
@@ -760,15 +839,26 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         # (Methuen: x -34..-20 and 12..32, y < -35; fans at the netting -60..-42). Each zone is [x0, x1, y_max].
         for x0, x1, ymx in cfg.get("bench_zones", []):
             tr = tr[~((tr.X >= x0) & (tr.X <= x1) & (tr.Y < ymx))]
-        for tid, gq in tr.sort_values("mt").groupby("track_id"):
-            if len(gq) < 2:
+        for tid, gq0 in tr.sort_values("mt").groupby("track_id"):
+            if len(gq0) < 2:
                 continue
-            X = gq.X.rolling(5, center=True, min_periods=1).median().rolling(5, center=True, min_periods=1).mean().values
-            Y = gq.Y.rolling(5, center=True, min_periods=1).median().rolling(5, center=True, min_periods=1).mean().values
-            if team.get((i, tid)) == "x":  # marked "not a player" on the page
-                continue
-            segs.append({"team": team.get((i, tid), "w"), "t": gq.mt.values, "X": X, "Y": Y, "key": f"{i}:{tid}",
-                         "B": gq[["x1", "y1", "x2", "y2"]].values.round().astype(int)})
+            key = f"{i}:{tid}"
+            ps = fix_pieces(gq0, tid, timed[key], tr) if key in timed else None
+            if ps is None:
+                ps = [(gq0, fixes.get(key))]
+            elif len(ps) > 1:
+                split_keys[key] = [[round(float(q.mt.iloc[0]), 2), round(float(q.mt.iloc[-1]), 2), tm] for q, tm in ps]
+            for gq, fx in ps:
+                tm = fx or team.get((i, tid), "w")
+                spans[key] = [min(spans.get(key, [1e9])[0], round(float(gq.mt.iloc[0]), 2)), max(spans.get(key, [0, -1])[1], round(float(gq.mt.iloc[-1]), 2))]
+                if fx and key in timed:
+                    eff[key] = max([eff.get(key, (0, tm)), (float(gq.mt.iloc[-1] - gq.mt.iloc[0]), tm)])
+                if tm == "x":  # marked "not a player" on the page
+                    continue
+                X = gq.X.rolling(5, center=True, min_periods=1).median().rolling(5, center=True, min_periods=1).mean().values
+                Y = gq.Y.rolling(5, center=True, min_periods=1).median().rolling(5, center=True, min_periods=1).mean().values
+                segs.append({"team": tm, "t": gq.mt.values, "X": X, "Y": Y, "key": key, "fx": fx,
+                             "B": gq[["x1", "y1", "x2", "y2"]].values.round().astype(int)})
     # goalies (Eric 2026-12-03: our goalie kept coming up white, and fixing one piece of track left the next one
     # wrong). A track that stays in a crease is that net's goalie; its color is the majority color of everyone
     # seen in that crease within 2.5 minutes, compared with the other crease (hand fixes count 5x). Hand fixes on the goalie itself still win.
@@ -790,7 +880,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     for k_, s_ in enumerate(segs):
         inc = (np.abs(s_["X"]) > g - 7) & (np.abs(s_["Y"]) < 12)   # 12 ft: goalies hug the posts and the far side maps a few feet off (Dec 5)
         if s_["team"] in ("w", "b") and inc.any():
-            w_ = 5.0 if s_["key"] in fixes else 1.0
+            w_ = 5.0 if s_.get("fx") else 1.0
             for t_, x_ in zip(s_["t"][inc][::3], s_["X"][inc][::3]):
                 crease.append((t_, np.sign(x_), s_["team"], w_))
         crease_like = inc.mean() >= 0.7 and s_["t"][-1] - s_["t"][0] >= 1.0
@@ -798,7 +888,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             crease_keys[s_["key"]] = round(crease_keys.get(s_["key"], 0.0) + float(s_["t"][-1] - s_["t"][0]), 1)
         if (crease_like or s_["key"] in look_goalie) and s_["key"] not in not_goalie:
             goalie_keys.add(s_["key"])   # drawn with a G on the page, fixed or not
-            if s_["key"] not in fixes:
+            if not s_.get("fx"):
                 gsegs.append(k_)
     (DATA / "games" / game_id / "rink" / "goalie_keys.json").write_text(json.dumps(crease_keys))   # seeds the goalie class
     n_goalie = 0
@@ -989,10 +1079,17 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     (out / "dots.json").write_text(json.dumps(dots_tracks))
     # dots holding a hand-fixed track: the page marks them, so a fix still shows as done after a rebuild
     fixed_dots = {}
-    for d_, ks in dots_tracks.items():
-        vs = [fixes[k_] for k_ in ks if k_ in fixes and fixes[k_] in ("w", "b", "r")]
-        if vs:
-            fixed_dots[d_] = max(set(vs), key=vs.count)
+    for k, s_ in enumerate(segs):
+        if dot[k] in keep_dot and s_.get("fx") in ("w", "b", "r"):
+            fixed_dots.setdefault(str(dot[k]), []).append(s_["fx"])
+    fixed_dots = {d_: max(set(vs), key=vs.count) for d_, vs in fixed_dots.items()}
+    # when each track is on screen (a fix clicked at a time goes only to the tracks alive then), which tracks
+    # hand fixes cut in pieces, and every fix as it stands (read by the team model and the coach)
+    rk = DATA / "games" / game_id / "rink"
+    (rk / "track_spans.json").write_text(json.dumps(spans))
+    (rk / "split_tracks.json").write_text(json.dumps(split_keys))
+    if (rk / "team_fix_base.json").exists():
+        (rk / "team_fix.json").write_text(json.dumps({**fixes, **{k_: v_[1] for k_, v_ in eff.items()}}))
     (out / "capped.json").write_text(json.dumps(capped))
     (out / "dot_fix.json").unlink(missing_ok=True)  # page fixes are now baked in through team_fix.json
     # write per-minute files
