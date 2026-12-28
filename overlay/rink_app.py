@@ -978,7 +978,21 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             # third value: how sure we are it is the goalie (the page shows one G per net, the surest)
             sc = 0.5 + look_goalie.get(s_["key"], 0.0) if s_["key"] in look_goalie else 0.4 + 0.1 * min(1.0, crease_keys.get(s_["key"], 0.0) / 10)
             gspans.setdefault(str(int(dot[k])), []).append([round(float(s_["t"][0]), 2), round(float(s_["t"][-1]), 2), round(sc, 3)])
+    # keep the last build's dot -> tracks map, so a fix clicked on a page still showing that build is saved
+    # to the right kid instead of being refused (Eric 2026-12-28: fixes made during a rebuild were lost)
+    try:
+        old_built = json.loads((out / "meta.json").read_text()).get("built")
+        if (out / "dots.json").exists() and old_built is not None:
+            (out / "dots_prev.json").write_text(json.dumps({"built": old_built, "dots": json.loads((out / "dots.json").read_text())}))
+    except Exception as e:
+        print("dots_prev not kept:", e)
     (out / "dots.json").write_text(json.dumps(dots_tracks))
+    # dots holding a hand-fixed track: the page marks them, so a fix still shows as done after a rebuild
+    fixed_dots = {}
+    for d_, ks in dots_tracks.items():
+        vs = [fixes[k_] for k_ in ks if k_ in fixes and fixes[k_] in ("w", "b", "r")]
+        if vs:
+            fixed_dots[d_] = max(set(vs), key=vs.count)
     (out / "capped.json").write_text(json.dumps(capped))
     (out / "dot_fix.json").unlink(missing_ok=True)  # page fixes are now baked in through team_fix.json
     # write per-minute files
@@ -1011,7 +1025,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         (out / f"{m}.json").write_text(json.dumps({"frames": fr, "cam_t": ts, "H": Hs, "foot": fp, "good": gd}, separators=(",", ":")))
     meta = {"game": game_id, "goalies": goalie_dots, "goalie_spans": gspans, "duration": duration, "minutes": nmin, "k1": k1[0], "k2": k1[1],
             "dims": {"W": W, "blue": b, "doty": dy, "goal": g},
-            "near_y": cfg.get("near_boards_y"), "dot_y_min": cfg.get("dot_y_min", -W - 1.5), "link_s": link_s, "hold_end_s": hold_end_s, "built": __import__("time").time()}
+            "near_y": cfg.get("near_boards_y"), "dot_y_min": cfg.get("dot_y_min", -W - 1.5), "link_s": link_s, "hold_end_s": hold_end_s, "fixed": fixed_dots, "built": __import__("time").time()}
     (out / "meta.json").write_text(json.dumps(meta))
     src = [s for r in res for s in r["src"]]
     return {"camera_samples": len(cam), "good_pct": round(100 * float(cam_good.mean()), 1),

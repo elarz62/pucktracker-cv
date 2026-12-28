@@ -727,8 +727,19 @@ def web():
         # dot numbers change with every rebuild: a click from a page showing an older build would land on
         # a different kid, so refuse it and let the page reload the current dots
         built = rj("meta.json").get("built")
-        if body.get("built") is None or built is None or abs(float(body["built"]) - float(built)) > 1e-3:
+        if body.get("built") is None or built is None:
             return JSONResponse({"ok": False, "stale": True}, status_code=409)
+        if abs(float(body["built"]) - float(built)) > 1e-3:
+            # the page shows the build before this one: save the fix to that build's tracks, then let it reload
+            prev = rj("dots_prev.json")
+            if prev.get("built") is None or abs(float(body["built"]) - float(prev["built"])) > 1e-3 or team == "ng":
+                return JSONResponse({"ok": False, "stale": True}, status_code=409)
+            trackfix = rj("team_fix.json")
+            for k in prev["dots"].get(dot, []):
+                trackfix[k] = team
+            (rd / "team_fix.json").write_text(json.dumps(trackfix))
+            vol.commit()
+            return JSONResponse({"ok": True, "saved_to_previous_build": True, "rebuilt": True}, status_code=200)
         dotfix, trackfix, dots = rj("dot_fix.json"), rj("team_fix.json"), rj("dots.json")
         if dotfix.get("_built") != built:
             dotfix = {"_built": built}
