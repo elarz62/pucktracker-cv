@@ -213,6 +213,32 @@ def pick_refs(work: pathlib.Path, keep: int = 40):
     return rink, [g[2] for g in pick], len(good)
 
 
+def run_fit(fdir, seed: dict, work: pathlib.Path, log=print):
+    """Full fit; if faint goal lines pull the goal depth to a bound (Methuen) or few stills fit, fit again
+    without the goal lines (depth then comes from where the goalies stand, in tune())."""
+    import shutil
+    import sys
+    sys.path.insert(0, "/root")
+    import calib_rink
+    for with_goal in (True, False):
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True)
+        sd = {**seed, "cfg": {**seed["cfg"], "calib_goal": with_goal}}
+        (work / "seed.json").write_text(json.dumps(sd))
+        calib_rink.main(str(fdir), str(work / "seed.json"), str(work))
+        rink, refs, n_good = pick_refs(work)
+        log(f"fit with goal lines {with_goal}: goal {rink['goal']:.1f}, {n_good} good stills")
+        if with_goal and (not 80 <= rink["goal"] <= 97 or n_good < 12):
+            continue
+        if not with_goal or not 84 <= rink["goal"] <= 95:
+            rink["goal"], rink["goal_lines"] = 89.0, False
+        else:
+            rink["goal_lines"] = True
+        rink["calib_goal"] = with_goal
+        return rink, refs, n_good
+
+
 def far_mask_choice(im, cam, cfg) -> bool:
     """True when the far boards read as blue (blue kickplate, Methuen) rather than the usual yellow."""
     import numpy as np
@@ -304,19 +330,10 @@ def setup(game_id: str, frame: str, points: dict) -> dict:
         names = sorted(f.stem for f in fdir.glob("*.jpg"))
         seed = {"cfg": cfg, "k1": cam["k1"], "k2": 0.0, "C": cam["C"], "dims": {"blue": cam["blue"], "doty": cam["doty"], "goal": 89.0},
                 "frame_index": names.index(frame), "r": cam["r"], "f": cam["f"]}
-        if work.exists():
-            shutil.rmtree(work)
-        work.mkdir(parents=True)
-        (work / "seed.json").write_text(json.dumps(seed))
-        set_status(game_id, step="Fitting the camera over the whole game (about 30 minutes)", pct=5)
-        calib_rink.main(str(fdir), str(work / "seed.json"), str(work))
-        rink, refs, n_good = pick_refs(work)
+        set_status(game_id, step="Fitting the camera over the whole game (30 to 60 minutes)", pct=5)
+        rink, refs, n_good = run_fit(fdir, seed, work)
         if n_good < 12:
-            raise ValueError(f"only {n_good} stills fit the rink lines well; the camera may need clicks on another still")
-        if not 84 <= rink["goal"] <= 95:      # faint goal lines: the fit wanders, so use the standard depth
-            rink["goal"], rink["goal_lines"] = 89.0, False
-        else:
-            rink["goal_lines"] = True
+            raise ValueError(f"only {n_good} stills fit the rink lines well; try the setup again with clicks on another still")
         rink["refs"] = refs
         for f in rdir.glob("ref_*.jpg"):
             f.unlink()
@@ -375,9 +392,7 @@ def trial(game_id: str, frame: str, points: dict) -> dict:
     names = sorted(f.stem for f in fdir.glob("*.jpg"))
     seed = {"cfg": cfg, "k1": cam["k1"], "k2": 0.0, "C": cam["C"], "dims": {"blue": cam["blue"], "doty": cam["doty"], "goal": 89.0},
             "frame_index": names.index(frame), "r": cam["r"], "f": cam["f"]}
-    (work / "seed.json").write_text(json.dumps(seed))
-    calib_rink.main(str(fdir), str(work / "seed.json"), str(work))
-    rink, refs, n_good = pick_refs(work)
+    rink, refs, n_good = run_fit(fdir, seed, work)
     vol.commit()
     return {"seed": cam, "far_blue": cfg["far_blue"], "C": rink["C"], "k1": rink["k1"], "k2": rink["k2"], "blue": rink["blue"],
-            "doty": rink["doty"], "goal": rink["goal"], "good": n_good, "refs": len(refs)}
+            "doty": rink["doty"], "goal": rink["goal"], "goal_lines": rink["goal_lines"], "good": n_good, "refs": len(refs)}
