@@ -336,6 +336,26 @@ def far_mask_choice(im, cam, cfg) -> bool:
     return sc[True] < sc[False]
 
 
+def bench_finder(X, Y, e, bw=4.0, k=2.5, pad=2.0, gap=4.0, xlim=64.0):
+    """Stretches of the near boards (raw x, ft) where people crowd the boards: benches, penalty box, glass."""
+    import numpy as np
+    xb = np.arange(-xlim, xlim + .1, bw)
+    n_at = np.histogram(X[(Y < e + 4) & (Y >= e - 6)], xb)[0]
+    n_ref = np.histogram(X[(Y >= e + 6) & (Y < e + 10)], xb)[0]
+    if n_ref.max() == 0:
+        return []
+    r = n_at / (n_ref + 0.02 * n_ref.max() + 1)
+    base = max(float(np.median(r[n_ref > 0.05 * n_ref.max()])), 0.05)
+    zones = []
+    for j in np.flatnonzero(r > k * base):
+        x0, x1 = float(xb[j] - pad), float(xb[j + 1] + pad)
+        if zones and x0 - zones[-1][1] <= gap:
+            zones[-1][1] = x1
+        else:
+            zones.append([x0, x1])
+    return zones
+
+
 def tune(game_id: str, rdir: pathlib.Path) -> dict:
     """Measure the near boards, bench doors and end-zone depth from the first build's dots."""
     import numpy as np
@@ -366,19 +386,24 @@ def tune(game_id: str, rdir: pathlib.Path) -> dict:
         # just inside where the dots start
         lo = [e[i] for i in range(len(h)) if h[i] > 0.05 * h.max()]
         dmin = float(min(-34.0, max(-42.0, lo[0]))) if lo else -42.0
+    nr = rd / "near_rows.npz"
+    if nr.exists():
+        # better: from the build's rows before any cutoff, leaving out the bench stretches. Walk down from normal
+        # play (12 to 16 ft in) while each 1 ft row of depth still holds half the usual count. Bench rows no longer
+        # decide the cut, the bench zones handle them. Checked 2026-12-29: Methuen -40 and Haverhill Gold -40
+        # (both set by hand before), Haverhill Blue -36.
+        d = np.load(nr)
+        NX, NY = d["X"].astype(float), d["Y"].astype(float)
+        keep = np.ones(len(NX), bool)
+        for a, c in bench_finder(NX, NY, -38.0):
+            keep &= ~((NX >= a) & (NX <= c))
+        h, e = np.histogram(NY[keep], bins=np.arange(-46, -26, 1.0))
+        ref = max(np.median(h[-5:]), 1)
+        j = len(h) - 1
+        while j > 0 and h[j - 1] >= 0.5 * ref:
+            j -= 1
+        dmin = float(min(-34.0, max(-40.0, e[j])))
     out["dot_y_min"] = out["near_boards_y"] = round(dmin, 1)
-    # bench doors and fans at the netting: bumps along the near boards, just inside the cutoff
-    near = (Y >= dmin) & (Y < dmin + 5)
-    h, e = np.histogram(raw[near], bins=np.arange(-100, 101, 2.0))
-    base = max(np.median(h[(e[:-1] > -60) & (e[:-1] < 60)]), 1)
-    zones = []
-    for i in range(len(h)):
-        if h[i] >= 5 * base:
-            if zones and e[i] - zones[-1][1] <= 2:
-                zones[-1][1] = e[i + 1]
-            else:
-                zones.append([e[i], e[i + 1]])
-    out["bench_zones"] = [[float(z[0]), float(z[1]), round(dmin + 5, 1)] for z in zones if z[1] - z[0] <= 30]
     # end-zone depth: the goalies' dots near the middle of each net should land 84 to 86 ft out. The camera fit
     # can squeeze the ends a lot (Haverhill Blue goalies at about 64 raw ft), so look well inside the zone.
     gx = np.abs(raw[GL & (np.abs(Y) < 6) & (np.abs(X) > 50)])
@@ -388,6 +413,35 @@ def tune(game_id: str, rdir: pathlib.Path) -> dict:
         peak = e[int(np.argmax(k))] + 0.5
         out["goal_map"] = round(float(min(95.0, max(60.0, b + (peak - b) * 64 / 60))), 1)
         out["goalie_peak_raw"] = round(float(peak), 1)
+    # benches, penalty box and fans at the glass along the near boards. Two sources, combined:
+    # 1. the stretches the person marked in the setup dialog (seed.json "benches", rink-diagram feet)
+    # 2. a finder: per 4 ft stretch, rows at the boards (4 ft inside the cutoff and 6 ft behind it) against rows
+    #    6 to 10 ft inside (normal play). Benches run 2.5x the usual ratio or more. Reads the build's
+    #    near_rows.pkl (before the cutoffs), not the dots. Checked 2026-12-29 on Methuen (matches the hand cut),
+    #    Haverhill Gold and Haverhill Blue (finds the bench Eric saw as dot 105). The old bump finder on dots
+    #    caught only the busiest part of each bench.
+    ymax = round(dmin + 3, 1)
+    zones = []
+    seed_p = rdir / "seed.json"
+    marked = json.loads(seed_p.read_text()).get("benches") if seed_p.exists() else None
+    for x0, x1 in marked or []:
+        a, c = sorted(float(v) for v in (x0, x1))
+        gm = out.get("goal_map", g)   # marks are in the diagram's feet, which use the new end-zone depth
+        r0, r1 = (float(np.sign(v) * (abs(v) * b / 25 if abs(v) <= 25 else b + (abs(v) - 25) * (gm - b) / 64)) for v in (a, c))
+        zones.append([round(r0 - 3, 1), round(r1 + 3, 1)])
+    out["benches_marked"] = len(zones)
+    if nr.exists():
+        found = bench_finder(NX, NY, dmin)
+        out["benches_found"] = found
+        zones += found
+    zones.sort()
+    merged = []
+    for z in zones:
+        if merged and z[0] <= merged[-1][1] + 2:
+            merged[-1][1] = max(merged[-1][1], z[1])
+        else:
+            merged.append(list(z))
+    out["bench_zones"] = [[z[0], z[1], ymax] for z in merged]
     return out
 
 
@@ -420,6 +474,7 @@ def setup(game_id: str, frame: str, points: dict) -> dict:
         seed = {"cfg": cfg, "k1": cam["k1"], "k2": 0.0, "C": cam["C"], "dims": {"blue": cam["blue"], "doty": cam["doty"], "goal": 89.0},
                 "frame_index": names.index(frame), "r": cam["r"], "f": cam["f"], "frame": frame}
         rdir.mkdir(parents=True, exist_ok=True)
+        seed["benches"] = [[float(a), float(c)] for a, c in (points.get("benches") or [])][:4]
         (rdir / "seed.json").write_text(json.dumps(seed))
         vol.commit()
         return finish_setup(game_id, game, key, slug, seed)
@@ -462,7 +517,7 @@ def finish_setup(game_id, game, key, slug, seed):
         set_status(game_id, step="Measuring the near boards, bench doors and end zones", pct=80)
         tuned = tune(game_id, rdir)
         rink = json.loads((rdir / "rink.json").read_text())
-        rink.update({k: v for k, v in tuned.items() if k != "goalie_peak_raw"})
+        rink.update({k: v for k, v in tuned.items() if k not in ("goalie_peak_raw", "benches_found", "benches_marked")})
         (rdir / "rink.json").write_text(json.dumps(rink, indent=1))
         vol.commit()
         set_status(game_id, step="Redoing teams, dots and the sort page with the new settings", pct=85, tuned=tuned)
@@ -482,14 +537,15 @@ def retune(game_id: str, slug: str) -> dict:
     vol.reload()
     rdir = DATA / "rinks" / slug
     rink = json.loads((rdir / "rink.json").read_text())
-    rink.pop("goal_map", None)
+    for k in ("goal_map", "dot_y_min", "near_boards_y", "bench_zones"):   # measure from an untrimmed build
+        rink.pop(k, None)
     (rdir / "rink.json").write_text(json.dumps(rink, indent=1))
     vol.commit()
     modal.Function.from_name("pucktracker-rink", "build").remote(game_id, only_produce=True)
     vol.reload()
     tuned = tune(game_id, rdir)
     rink = json.loads((rdir / "rink.json").read_text())
-    rink.update({k: v for k, v in tuned.items() if k != "goalie_peak_raw"})
+    rink.update({k: v for k, v in tuned.items() if k not in ("goalie_peak_raw", "benches_found", "benches_marked")})
     (rdir / "rink.json").write_text(json.dumps(rink, indent=1))
     vol.commit()
     modal.Function.from_name("pucktracker-ingest", "finish_rink").remote(game_id, only_produce=True)

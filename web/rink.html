@@ -743,9 +743,10 @@ function camDialog(id,frames){
     <div><canvas id="camCv" width="1280" height="720"></canvas><div class="row" style="margin-top:6px;align-items:center">
       <button class="tool" id="camPrev">◀ Earlier still</button><button class="tool" id="camNext">Later still ▶</button><span class="status" id="camWhen"></span></div></div>
     <div class="side"><div class="status">Click this spot on the still:</div><div class="ask" id="camAsk"></div>
-      <svg id="camMap" viewBox="-104 -46 208 92" style="width:100%;background:var(--ice);border-radius:6px"></svg>
+      <svg id="camMap" viewBox="-104 -46 208 92" style="width:100%;cursor:crosshair;background:var(--ice);border-radius:6px"></svg>
       <div class="row"><button class="tool" id="camSkip">Can't see it, skip</button><button class="tool" id="camUndo">Undo</button></div>
       <ol id="camList"></ol>
+      <div class="status"><b>Benches:</b> on the little rink, click the bottom edge (camera side) at both ends of each bench and the penalty box. Dots there get dropped so kids and coaches leaning over the boards don't show up. <span id="camBenchN"></span> <a href="#" id="camBenchClear">Clear</a></div>
       <div class="row"><button class="tool" id="camCheck" disabled>Check lines</button><button class="tool" id="camStart" disabled>Looks right, start</button></div>
       <div class="status" id="camMsg">Pick a still that shows center ice. The first one is right after puck drop.</div>
       <button class="tool" id="camClose">Cancel</button></div></div>`;
@@ -755,7 +756,15 @@ function camDialog(id,frames){
   const map=$('#camMap'); map.innerHTML=`<rect x="-100" y="-42.5" width="200" height="85" rx="28" fill="none" stroke="#889" stroke-width="1"/><line x1="0" y1="-42.5" x2="0" y2="42.5" stroke="#d0312d" stroke-width="1.2"/>
     <line x1="-25" y1="-42.5" x2="-25" y2="42.5" stroke="#2c5fb8" stroke-width="1.2"/><line x1="25" y1="-42.5" x2="25" y2="42.5" stroke="#2c5fb8" stroke-width="1.2"/>
     <line x1="-89" y1="-38" x2="-89" y2="38" stroke="#d0312d" stroke-width=".6"/><line x1="89" y1="-38" x2="89" y2="38" stroke="#d0312d" stroke-width=".6"/>
-    ${CAM_SPOTS.map(([k,,x,y])=>`<circle data-k="${k}" cx="${x}" cy="${-y}" r="2" fill="#556"/>`).join('')}<text x="0" y="45" font-size="6" text-anchor="middle" fill="#667">camera side</text>`;
+    ${CAM_SPOTS.map(([k,,x,y])=>`<circle data-k="${k}" cx="${x}" cy="${-y}" r="2" fill="#556"/>`).join('')}<text x="0" y="45" font-size="6" text-anchor="middle" fill="#667">camera side</text><g id="camBench"></g>`;
+  let benches=[], bpend=null;
+  function drawBench(){ const g=map.querySelector('#camBench'); g.innerHTML=benches.map(([a,b])=>`<rect x="${a}" y="36.5" width="${b-a}" height="6" fill="#ff9500" opacity=".55"/>`).join('')+(bpend!=null?`<line x1="${bpend}" y1="34" x2="${bpend}" y2="44" stroke="#ff9500" stroke-width="1.5"/>`:'');
+    $('#camBenchN').textContent=benches.length?`${benches.length} marked.`:(bpend!=null?'Now click the other end.':'None marked yet.') }
+  map.addEventListener('click',e=>{ const pt=map.createSVGPoint(); pt.x=e.clientX; pt.y=e.clientY; const q=pt.matrixTransform(map.getScreenCTM().inverse());
+    if(q.y<20) return; const x=Math.round(Math.max(-100,Math.min(100,q.x)));
+    if(bpend==null){ if(benches.length<4) bpend=x } else { benches.push([Math.min(bpend,x),Math.max(bpend,x)]); bpend=null } drawBench() });
+  $('#camBenchClear').onclick=e=>{e.preventDefault(); benches=[]; bpend=null; drawBench()};
+  drawBench();
   function render(){ cx.drawImage(img,0,0,cv.width,cv.height); const k=cv.width/1920;
     if(lines){ const col={red:'#ff3b30',blue:'#3d7bff',boards:'#ffd400',dots:'#ff3b30'}; for(const [n,ls] of Object.entries(lines)) for(const l of ls){ cx.strokeStyle=cx.fillStyle=col[n]; cx.lineWidth=2;
       if(n==='dots'){ if(l.length){cx.beginPath(); cx.arc(l[0][0]*k,l[0][1]*k,6,0,7); cx.stroke()} continue }
@@ -780,7 +789,7 @@ function camDialog(id,frames){
       lines=r.ok?r.lines:null; render(); msg(r.ok?((r.camera&&r.camera.note?r.camera.note+' ':'')+'Red, blue and yellow lines should sit on the center line, blue lines and boards, and the red circles on the dots. If they do, start. If not, undo the click that looks off.'):(r.error||'That did not fit.')) }
     catch(_){ msg('Could not check. Try again.') } $('#camCheck').disabled=false };
   $('#camStart').onclick=async()=>{ $('#camStart').disabled=true; msg('Starting…');
-    try{ const r=await fetch(`/api/games/${id}/camera/setup`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:frames[fi],points:pts})});
+    try{ const r=await fetch(`/api/games/${id}/camera/setup`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:frames[fi],points:{...pts,benches}})});
       if(!r.ok&&r.status!==409) throw new Error(await r.text()); close() }   // 409: already running, so just show its progress
     catch(e){ msg('Could not start: '+String(e.message||e).slice(0,160)); $('#camStart').disabled=false } };
   load();

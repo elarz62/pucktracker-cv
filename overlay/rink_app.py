@@ -797,6 +797,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     ymed = {key: float(np.median(np.array(v)[:, 2])) for key, v in feats.items()}
     # project all tracks
     segs = []
+    sdbg = []   # rows near the near boards before the cutoffs: camera setup finds the benches from these
     spans, split_keys, eff = {}, {}, {}   # track time spans; tracks cut by hand fixes; their longest piece's color
     for i, p in enumerate(game["parts"]):
         stem = pathlib.Path(p["file"]).stem
@@ -836,6 +837,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         # Feet cut off by the frame bottom (fans at the glass) or behind the near boards are not players.
         # Not ice_y_min: that one hides near-board line samples from the camera fit, and used here it dropped
         # every kid within 12 ft of the near boards (Eric, Nov 29).
+        sdbg.append(tr[(tr.Y < -W + 16) & (tr.y2 < 1072)].assign(part=i)[["part", "track_id", "mt", "X", "Y"]])
         tr = tr[(tr.y2 < 1072) & (tr.Y >= cfg.get("dot_y_min", -W - 1.5))]
         # bench doors: coaches and kids leaning over the near boards map just inside the ice there
         # (Methuen: x -34..-20 and 12..32, y < -35; fans at the netting -60..-42). Each zone is [x0, x1, y_max].
@@ -861,6 +863,9 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
                 Y = gq.Y.rolling(5, center=True, min_periods=1).median().rolling(5, center=True, min_periods=1).mean().values
                 segs.append({"team": tm, "t": gq.mt.values, "X": X, "Y": Y, "key": key, "fx": fx,
                              "B": gq[["x1", "y1", "x2", "y2"]].values.round().astype(int)})
+    if sdbg:
+        nr = pd.concat(sdbg)
+        np.savez_compressed(out / "near_rows.npz", X=nr.X.values.astype("float32"), Y=nr.Y.values.astype("float32"))
     # goalies (Eric 2026-12-03: our goalie kept coming up white, and fixing one piece of track left the next one
     # wrong). A track that stays in a crease is that net's goalie; its color is the majority color of everyone
     # seen in that crease within 2.5 minutes, compared with the other crease (hand fixes count 5x). Hand fixes on the goalie itself still win.
