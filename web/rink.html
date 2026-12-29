@@ -729,9 +729,9 @@ let camTimer=0;
 async function camPanel(id){ clearTimeout(camTimer); const el=document.getElementById('proc'); if(GAME!==id) return;
   let c={}; try{c=await (await fetch(`/api/games/${id}/camera?v=${Date.now()}`)).json()}catch(_){}
   el.hidden=false;
-  if(c.state==='running'){ el.innerHTML=`<h3>Setting up the camera · ${c.pct||0}%</h3><div class="pbar run"><i style="width:${Math.max(3,c.pct||0)}%"></i></div><p class="status">${c.step||''}. About an hour in all. You can close this page.</p>${c.sheet?`<p class="status">Fitted lines on stills from the game:</p><img src="/api/games/${id}/camera/img/sheet.jpg?v=${c.t}" style="width:100%;border-radius:6px" alt="Rink lines drawn over stills from the game">`:''}`;
+  if(c.state==='running'){ el.innerHTML=`<h3>Setting up the camera · ${c.pct||0}% <span class="status">(running, started ${agoStr(c.started||c.t)})</span></h3><div class="pbar run"><i style="width:${Math.max(3,c.pct||0)}%"></i></div><p class="status">${c.step||''}. About an hour in all. You can close this page.</p>${c.sheet?`<p class="status">Fitted lines on stills from the game:</p><img src="/api/games/${id}/camera/img/sheet.jpg?v=${c.t}" style="width:100%;border-radius:6px" alt="Rink lines drawn over stills from the game">`:''}`;
     camTimer=setTimeout(()=>camPanel(id),30000); return }
-  if(c.state==='done'){ await loadTabs(); loadGame(id); return }
+  if(c.state==='done'){ el.innerHTML=`<h3>Camera set up ✓</h3><p class="status">This rink is ready, and later games here will skip this step. Loading the rink view…</p>`; await loadTabs(); setTimeout(()=>loadGame(id),1500); return }
   const ready=(c.frames||[]).length>0;
   el.innerHTML=`<h3>Set up the camera for this rink</h3><p class="status">This rink is new, so its camera needs a one-time setup before the rink view can be built. You click up to 8 spots on one still (about a minute), check the lines, and the rest runs on its own. Every later game at this rink skips this step.</p>
     ${c.state==='failed'?`<p class="status" style="color:#c62828">The last setup stopped: ${String(c.error||'').replace(/</g,'&lt;')}. Try again, maybe on a different still.</p>`:''}
@@ -772,14 +772,16 @@ function camDialog(id,frames){
   cv.onclick=e=>{ if(step>=CAM_SPOTS.length) return; const r=cv.getBoundingClientRect(); pts[CAM_SPOTS[step][0]]=[(e.clientX-r.left)/r.width*1920,(e.clientY-r.top)/r.height*1080]; step++; lines=null; render() };
   $('#camSkip').onclick=()=>{ if(step<CAM_SPOTS.length){step++; lines=null; render()} };
   $('#camUndo').onclick=()=>{ if(step>0){step--; delete pts[CAM_SPOTS[step][0]]; lines=null; render()} };
-  $('#camClose').onclick=()=>wrap.remove();
+  const close=()=>{wrap.remove(); document.removeEventListener('keydown',esc); camPanel(id)}, esc=e=>{if(e.key==='Escape') close()};
+  $('#camClose').onclick=close; document.addEventListener('keydown',esc);
+  wrap.addEventListener('pointerdown',e=>{if(e.target===wrap) close()});   // click the dark area outside to close
   $('#camCheck').onclick=async()=>{ msg('Fitting a camera to your clicks…'); $('#camCheck').disabled=true;
     try{ const r=await (await fetch(`/api/games/${id}/camera/check`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:frames[fi],points:pts})})).json();
       lines=r.ok?r.lines:null; render(); msg(r.ok?((r.camera&&r.camera.note?r.camera.note+' ':'')+'Red, blue and yellow lines should sit on the center line, blue lines and boards, and the red circles on the dots. If they do, start. If not, undo the click that looks off.'):(r.error||'That did not fit.')) }
     catch(_){ msg('Could not check. Try again.') } $('#camCheck').disabled=false };
   $('#camStart').onclick=async()=>{ $('#camStart').disabled=true; msg('Starting…');
     try{ const r=await fetch(`/api/games/${id}/camera/setup`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:frames[fi],points:pts})});
-      if(!r.ok) throw new Error(await r.text()); wrap.remove(); setTimeout(()=>camPanel(id),1500) }
+      if(!r.ok&&r.status!==409) throw new Error(await r.text()); close() }   // 409: already running, so just show its progress
     catch(e){ msg('Could not start: '+String(e.message||e).slice(0,160)); $('#camStart').disabled=false } };
   load();
 }

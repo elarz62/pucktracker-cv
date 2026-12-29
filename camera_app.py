@@ -361,7 +361,7 @@ def setup(game_id: str, frame: str, points: dict) -> dict:
     work = rdir / "work"
     fdir = gdir(game_id) / "camera" / "frames"
     try:
-        set_status(game_id, state="running", step="Fitting the camera to your clicks", pct=2, error=None, rink=slug)
+        set_status(game_id, state="running", step="Fitting the camera to your clicks", pct=2, error=None, rink=slug, started=time.time())
         cam = fit_seed({k: v for k, v in points.items() if k in SPOTS and v})
         if cam["err_px"] > MAX_ERR:
             raise ValueError(f"the clicks don't fit a camera (off by {cam['err_px']} px)")
