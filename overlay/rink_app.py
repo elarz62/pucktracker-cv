@@ -45,7 +45,9 @@ def load_game(game_id: str) -> dict:
 def refs_dir(game_id: str, game: dict = None) -> pathlib.Path:
     """Camera calibration folder. Uploaded games reuse the calibration of the same rink."""
     game = game or load_game(game_id)
-    return pathlib.Path("/root/refs") / (game.get("refs") or game_id)
+    name = game.get("refs") or game_id
+    v = DATA / "rinks" / name          # rinks set up from the page (camera_app.py) live on the volume
+    return v if (v / "rink.json").exists() else pathlib.Path("/root/refs") / name
 
 def _np():
     import numpy as np

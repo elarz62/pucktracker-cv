@@ -29,6 +29,15 @@ STEPS = [
 ]
 
 
+def all_rinks() -> dict:
+    """Rinks set up by hand (repo) plus rinks set up from the page (volume, rinks/rinks.json)."""
+    r = json.loads(pathlib.Path("/root/rinks.json").read_text())
+    p = DATA / "rinks" / "rinks.json"
+    if p.exists():
+        r.update(json.loads(p.read_text()))
+    return r
+
+
 def fn(app_name, name):
     return modal.Function.from_name(app_name, name)
 
@@ -122,10 +131,25 @@ def process(game_id: str, pad: float = 15.0) -> dict:
             mark("sort", "done")
             start_coach(game_id)
         else:
-            note = "New rink: the camera needs a one-time setup before the rink view works."
-            mark("rink", "skipped", note)
-            mark("sort", "skipped", "Needs the rink view first.")
-            status["notes"].append(note)
+            # a rink set up from another game since this one was added
+            m_ = __import__("re").match(r"^(?:LiveBarn-\d+-\d+-)?(.*?)_\d{4}-\d{2}-\d{2}T\d{6}", game["parts"][0]["file"])
+            rk_ = all_rinks().get(m_.group(1) if m_ else "")
+            if rk_:
+                game.update(rink_key=m_.group(1), rink=rk_["name"], refs=rk_["refs"])
+                (d / "game.json").write_text(json.dumps(game, indent=2))
+                mark("rink", "running")
+                fn("pucktracker-rink", "build").remote(game_id)
+                mark("rink", "done")
+                mark("sort", "running")
+                fn("pucktracker-teammodel", "make_sort_pool").remote(game_id)
+                mark("sort", "done")
+                start_coach(game_id)
+            else:
+                note = "New rink: set up the camera once (button above the video) and the rink view is built from it."
+                mark("rink", "setup", note)
+                mark("sort", "skipped", "Comes after the camera setup.")
+                status["notes"].append(note)
+                fn("pucktracker-camera", "frames").spawn(game_id)
         status["state"] = "done"
         status["finished"] = time.time()
         save()
@@ -273,7 +297,7 @@ def start_coach(game_id: str):
 
 
 @app.function(image=image, volumes={str(DATA): vol}, timeout=4 * 3600)
-def finish_rink(game_id: str) -> dict:
+def finish_rink(game_id: str, only_produce: bool = False) -> dict:
     """After a new rink's camera is set up (overlay/refs/rinks.json + refs folder, rink app redeployed):
     attach it to a game that was processed without it, then redo team calls, the rink view and the sort pool."""
     import re
@@ -281,8 +305,8 @@ def finish_rink(game_id: str) -> dict:
     vol.reload()
     game = json.loads((d / "game.json").read_text())
     status = json.loads((d / "status.json").read_text())
-    rinks = json.loads(pathlib.Path("/root/rinks.json").read_text())
-    m = re.match(r"^(.*?)_\d{4}-\d{2}-\d{2}T\d{6}", game["parts"][0]["file"])
+    rinks = all_rinks()
+    m = re.match(r"^(?:LiveBarn-\d+-\d+-)?(.*?)_\d{4}-\d{2}-\d{2}T\d{6}", game["parts"][0]["file"])
     key = m.group(1) if m else game.get("rink_key")
     if key not in rinks:
         raise ValueError(f"rink {key} is not set up")
@@ -314,7 +338,7 @@ def finish_rink(game_id: str) -> dict:
                 "so jersey colors were mixed in. Sort about 50 players on the sort page and press Retrain to teach it this opponent.")
     mark("teams", "done", note)
     mark("rink", "running")
-    stats = fn("pucktracker-rink", "build").remote(game_id)
+    stats = fn("pucktracker-rink", "build").remote(game_id, only_produce=only_produce)
     mark("rink", "done")
     mark("sort", "running")
     fn("pucktracker-teammodel", "make_sort_pool").remote(game_id)

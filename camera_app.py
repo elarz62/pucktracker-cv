@@ -1,0 +1,383 @@
+"""Set up the camera for a new rink from the page, without a hand calibration (Eric 2026-12-29).
+
+1. frames(game_id): when a game comes from a rink we don't know, take about 170 stills spread over the game
+   (plus one right after puck drop, which shows center ice) into games/<id>/camera/frames/.
+2. check(game_id, frame, points): the person clicks up to 8 known spots on one still (center line and both
+   blue lines where they meet the far boards, the 4 neutral-zone dots, the center dot). A camera is fitted to
+   those clicks in seconds and the rink lines are returned, so the page can show them before the long fit.
+3. setup(game_id, frame, points): the full fit over all stills (overlay/calib_rink.py), keeps about 40
+   well-fitting stills spread over the camera's pan as reference frames, saves the rink to the volume
+   (rinks/<slug>/, listed in rinks/rinks.json, so no redeploy is needed), builds the rink view, then measures
+   the near boards (bench spike), bench doors and end-zone depth from the dots and rebuilds with them.
+
+Progress for the page: games/<id>/camera/status.json.
+"""
+import json
+import pathlib
+import re
+import subprocess
+import time
+
+import modal
+
+app = modal.App("pucktracker-camera")
+vol = modal.Volume.from_name("pucktracker-videos")
+DATA = pathlib.Path("/data")
+image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("ffmpeg", "libgl1", "libglib2.0-0")
+    .pip_install("opencv-python-headless==4.10.0.84", "numpy==1.26.4", "scipy==1.13.1")
+    .add_local_file("overlay/calib_rink.py", "/root/calib_rink.py")
+    .add_local_file("overlay/refs/methuen-1/rink.json", "/root/cfg_template.json")
+)
+W = 42.5
+MAX_ERR = 30   # px: clicks further off than this from any camera are likely on the wrong spot
+# the spots the page asks for, in rink feet (x along the rink, y across it; the camera sits at -y)
+SPOTS = {
+    "center_far": (0.0, W), "blue_left_far": (-25.0, W), "blue_right_far": (25.0, W),
+    "dot_far_left": (-20.0, 22.0), "dot_far_right": (20.0, 22.0),
+    "dot_near_left": (-20.0, -22.0), "dot_near_right": (20.0, -22.0), "center_dot": (0.0, 0.0),
+}
+# settings that are about the camera or the rink, not colors: the fit and the checks fill these in
+GEOM = {"C", "k1", "k2", "blue", "doty", "goal", "refs", "dot_y_min", "near_boards_y", "goal_map", "bench_zones",
+        "far_blue", "goal_lines", "calib_goal"}
+
+
+def gdir(game_id):
+    return DATA / "games" / game_id
+
+
+def load_game(game_id):
+    p = gdir(game_id) / "game.json"
+    return json.loads(p.read_text())
+
+
+def rink_key(game):
+    m = re.match(r"^(?:LiveBarn-\d+-\d+-)?(.*?)_\d{4}-\d{2}-\d{2}T\d{6}", game["parts"][0]["file"])
+    return m.group(1) if m else (game.get("rink_key") or game["id"])
+
+
+def set_status(game_id, **kw):
+    p = gdir(game_id) / "camera" / "status.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    st = json.loads(p.read_text()) if p.exists() else {}
+    st.update(kw, t=time.time())
+    p.write_text(json.dumps(st))
+    vol.commit()
+    return st
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=4, timeout=3600)
+def frames(game_id: str, n: int = 170) -> dict:
+    """Stills named by game seconds (00000 = puck drop). Full-size frames from the original videos."""
+    from concurrent.futures import ThreadPoolExecutor
+    vol.reload()
+    game = load_game(game_id)
+    out = gdir(game_id) / "camera" / "frames"
+    out.mkdir(parents=True, exist_ok=True)
+    spans, t0 = [], 0.0
+    for p in game["parts"]:
+        spans.append((t0, p))
+        t0 += p["end"] - p["start"]
+    dur = t0
+    want = sorted({1} | {int((k + 0.5) * dur / n) for k in range(n)})
+
+    def grab(gt):
+        off, p = max((s for s in spans if s[0] <= gt), key=lambda s: s[0])
+        ft = p["start"] + gt - off
+        dst = out / f"{gt:05d}.jpg"
+        if not dst.exists():
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{ft:.2f}", "-i", str(DATA / "videos" / p["file"]),
+                            "-frames:v", "1", "-q:v", "2", str(dst)])
+        return dst.exists()
+
+    with ThreadPoolExecutor(8) as ex:
+        ok = sum(ex.map(grab, want))
+    names = sorted(f.stem for f in out.glob("*.jpg"))
+    (gdir(game_id) / "camera" / "frames.json").write_text(json.dumps(names))
+    set_status(game_id, state="ready", step="Waiting for the camera setup clicks", frames=len(names))
+    return {"frames": ok}
+
+
+def look_at(C):
+    import numpy as np
+    from scipy.spatial.transform import Rotation as Rot
+    z = -np.asarray(C, float)
+    z /= np.linalg.norm(z)
+    x = np.cross(z, [0, 0, 1.0])
+    x /= np.linalg.norm(x)
+    y = np.cross(z, x)
+    return Rot.from_matrix(np.array([x, y, z])).as_rotvec()
+
+
+def fit_seed(points: dict) -> dict:
+    """Camera (turn r, zoom f, position C, lens k1) from the clicked spots. Tries a few starting places."""
+    import numpy as np
+    from scipy.optimize import least_squares
+    import sys
+    sys.path.insert(0, "/root")
+    from calib_rink import Hcam, dist
+    keys = [k for k in SPOTS if points.get(k)]
+    px = np.array([points[k] for k in keys], float)
+    free = False   # fitting lens and line spacing from 8 clicks wanders (tested on Methuen); the full fit refines them
+
+    def world(v):
+        b, dy = (v[8], v[9]) if free else (25.0, 22.0)
+        return np.array([[SPOTS[k][0] * b / 25, SPOTS[k][1] * (dy / 22 if k.startswith("dot_") else 1)] for k in keys])
+
+    def res(v):
+        r, f, C = v[:3], v[3], v[4:7]
+        k1 = v[7] if free else 0.0
+        P = world(v)
+        w = np.c_[P, np.ones(len(P))] @ Hcam(r, f, C).T
+        if (w[:, 2] <= 1e-6).any():
+            return np.full(2 * len(P), 1e3)
+        return (dist(w[:, :2] / w[:, 2:], k1, 0.0) - px).ravel()
+
+    lo = np.r_[-np.pi, -np.pi, -np.pi, 250, -30, -120, 3, -0.4, 21, 19]
+    hi = np.r_[np.pi, np.pi, np.pi, 4000, 30, -25, 60, 0.4, 29, 24.5]
+    best = None
+    for C0 in ([0, -45, 12], [0, -55, 18], [0, -40, 9], [0, -65, 25], [5, -50, 15], [-5, -50, 15]):
+        for f0 in (900, 1500, 2400):
+            v0 = np.r_[look_at(C0), f0, C0, 0.0, 25.0, 22.0]
+            try:
+                s = least_squares(res, v0, loss="soft_l1", f_scale=10, bounds=(lo, hi))
+            except Exception:
+                continue
+            err = float(np.sqrt(np.mean((res(s.x).reshape(-1, 2) ** 2).sum(1))))
+            if best is None or err < best[0]:
+                best = (err, s.x)
+    err, v = best
+    return {"r": [float(a) for a in v[:3]], "f": float(v[3]), "C": [float(a) for a in v[4:7]],
+            "k1": float(v[7]) if free else 0.0, "blue": float(v[8]) if free else 25.0, "doty": float(v[9]) if free else 22.0,
+            "err_px": round(err, 1), "used": keys}
+
+
+def lines_px(cam: dict, dims=None) -> dict:
+    """Rink lines drawn through a camera, as pixel polylines (for the page to check the clicks)."""
+    import numpy as np
+    import sys
+    sys.path.insert(0, "/root")
+    from calib_rink import project
+    d = {"blue": 25.0, "goal": 89.0, "doty": 22.0, **(dims or {})}
+    b, g = d["blue"], d["goal"]
+    ys = np.linspace(-W, W, 60)
+    xs = np.linspace(-(g + 11), g + 11, 120)
+    segs = {"red": [np.c_[np.zeros_like(ys), ys], np.c_[np.full_like(ys, g), ys], np.c_[np.full_like(ys, -g), ys]],
+            "blue": [np.c_[np.full_like(ys, b), ys], np.c_[np.full_like(ys, -b), ys]],
+            "boards": [np.c_[xs, np.full_like(xs, W)], np.c_[xs, np.full_like(xs, -W)]],
+            "dots": [np.array([[sx * 20, sy * d["doty"]]]) for sx in (-1, 1) for sy in (-1, 1)] + [np.array([[0.0, 0.0]])]}
+    out = {}
+    for k, ls in segs.items():
+        out[k] = []
+        for P in ls:
+            p, ok = project(P, np.array(cam["C"]), np.array(cam["r"]), cam["f"], cam.get("k1", 0.0), cam.get("k2", 0.0))
+            ok &= (p[:, 0] > -500) & (p[:, 0] < 2420) & (p[:, 1] > -500) & (p[:, 1] < 1580)
+            out[k].append([[round(float(a), 1), round(float(c), 1)] for (a, c), o in zip(p, ok) if o])
+    return out
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=2, timeout=300)
+def check(game_id: str, frame: str, points: dict) -> dict:
+    """Quick camera from the clicks plus the lines it implies, for the page to draw over the still."""
+    pts = {k: v for k, v in (points or {}).items() if k in SPOTS and v}
+    if len(pts) < 5:
+        return {"ok": False, "error": "Click at least 5 of the spots (skip the ones you can't see)."}
+    cam = fit_seed(pts)
+    return {"ok": cam["err_px"] <= MAX_ERR, "camera": cam, "lines": lines_px(cam, {"blue": cam["blue"], "doty": cam["doty"]}),
+            "error": None if cam["err_px"] <= MAX_ERR else
+            f"Those clicks don't fit a camera (off by {cam['err_px']} px). Check that each click is on the spot the guide shows."}
+
+
+def pick_refs(work: pathlib.Path, keep: int = 40):
+    """Stills whose fitted lines sit on the paint, spread evenly over the camera's pan."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as Rot
+    rink = json.loads((work / "rink.json").read_text())
+    rep = json.loads((work / "calib_report.json").read_text())["q"]
+    good = []
+    for r in rink["refs"]:
+        q = rep.get(r["file"][4:-4]) or [None, None, None]
+        red, blue, far = q
+        if far is not None and far > 2.5:
+            continue
+        if red is not None and red > 4:
+            continue
+        zx = Rot.from_rotvec(r["r"]).as_matrix()[2]          # where the camera looks
+        good.append((float(np.arctan2(zx[0], zx[1])), (far or 0) + (blue or 0), r))
+    good.sort(key=lambda g: g[0])
+    if len(good) > keep:
+        pick = [good[int(round(i))] for i in np.linspace(0, len(good) - 1, keep)]
+    else:
+        pick = good
+    return rink, [g[2] for g in pick], len(good)
+
+
+def far_mask_choice(im, cam, cfg) -> bool:
+    """True when the far boards read as blue (blue kickplate, Methuen) rather than the usual yellow."""
+    import numpy as np
+    import sys
+    sys.path.insert(0, "/root")
+    from calib_rink import masks, project, bilinear, S
+    xs = np.linspace(-70, 70, 120)
+    p, ok = project(np.c_[xs, np.full_like(xs, W)], np.array(cam["C"]), np.array(cam["r"]), cam["f"], cam["k1"], 0.0)
+    sc = {}
+    for fb in (False, True):
+        m = masks(im, {**cfg, "far_blue": fb})["far"]
+        q = p[ok] * S
+        h, w = m.shape
+        ins = (q[:, 0] > 0) & (q[:, 0] < w - 1) & (q[:, 1] > 0) & (q[:, 1] < h - 1)
+        sc[fb] = float(np.median(bilinear(m, q[ins]))) if ins.sum() > 10 else 99.0
+    print("far boards mask distance", sc)
+    return sc[True] < sc[False]
+
+
+def tune(game_id: str, rdir: pathlib.Path) -> dict:
+    """Measure the near boards, bench doors and end-zone depth from the first build's dots."""
+    import numpy as np
+    rink = json.loads((rdir / "rink.json").read_text())
+    rd = gdir(game_id) / "rink"
+    b, g = rink["blue"], rink.get("goal_map", rink["goal"])
+    xs, ys = [], []
+    for f in sorted(rd.glob("[0-9]*.json"), key=lambda p: int(p.stem)):
+        for _, ds in json.loads(f.read_text())["frames"][::2]:
+            for d in ds:
+                if len(d) > 4 and d[4] == 0:
+                    xs.append(d[1])
+                    ys.append(d[2])
+    X, Y = np.array(xs), np.array(ys)
+    sx, ax = np.sign(X), np.abs(X)
+    raw = sx * np.where(ax <= 25, ax * b / 25, b + (ax - 25) * (g - b) / 64)
+    out = {}
+    # near boards: bench rows make a spike in how many dots sit at each depth near the near boards
+    h, e = np.histogram(Y, bins=np.arange(-46, -27, 1.0))
+    base = max(np.median(h[e[:-1] >= -34]), 1)
+    spike = [e[i] for i in range(len(h)) if e[i] < -34 and h[i] > 3 * base]
+    dmin = float(min(-34.0, max(-42.0, max(spike) + 1.5))) if spike else -42.0
+    out["dot_y_min"] = out["near_boards_y"] = round(dmin, 1)
+    # bench doors and fans at the netting: bumps along the near boards, just inside the cutoff
+    near = (Y >= dmin) & (Y < dmin + 5)
+    h, e = np.histogram(raw[near], bins=np.arange(-100, 101, 2.0))
+    base = max(np.median(h[(e[:-1] > -60) & (e[:-1] < 60)]), 1)
+    zones = []
+    for i in range(len(h)):
+        if h[i] >= 5 * base:
+            if zones and e[i] - zones[-1][1] <= 2:
+                zones[-1][1] = e[i + 1]
+            else:
+                zones.append([e[i], e[i + 1]])
+    out["bench_zones"] = [[float(z[0]), float(z[1]), round(dmin + 5, 1)] for z in zones if z[1] - z[0] <= 30]
+    # end-zone depth: goalies (on the center line of the rink, deep) should land 84 to 86 ft out
+    gx = np.abs(raw[(np.abs(Y) < 4) & (np.abs(X) > 70)])
+    if len(gx) > 500:
+        h, e = np.histogram(gx, bins=np.arange(60, 100, 1.0))
+        peak = e[int(np.argmax(h))] + 0.5
+        out["goal_map"] = round(float(min(95.0, max(78.0, b + (peak - b) * 64 / 60))), 1)
+        out["goalie_peak_raw"] = round(float(peak), 1)
+    return out
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=8, memory=16384, timeout=4 * 3600)
+def setup(game_id: str, frame: str, points: dict) -> dict:
+    import numpy as np
+    import cv2
+    import shutil
+    import sys
+    sys.path.insert(0, "/root")
+    import calib_rink
+    vol.reload()
+    game = load_game(game_id)
+    key = rink_key(game)
+    slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
+    rdir = DATA / "rinks" / slug
+    work = rdir / "work"
+    fdir = gdir(game_id) / "camera" / "frames"
+    try:
+        set_status(game_id, state="running", step="Fitting the camera to your clicks", pct=2, error=None, rink=slug)
+        cam = fit_seed({k: v for k, v in points.items() if k in SPOTS and v})
+        if cam["err_px"] > MAX_ERR:
+            raise ValueError(f"the clicks don't fit a camera (off by {cam['err_px']} px)")
+        cfg = {k: v for k, v in json.loads(pathlib.Path("/root/cfg_template.json").read_text()).items() if k not in GEOM}
+        im = cv2.imread(str(fdir / f"{frame}.jpg"))
+        cfg["far_blue"] = far_mask_choice(im, cam, cfg)
+        cfg["calib_goal"] = True
+        names = sorted(f.stem for f in fdir.glob("*.jpg"))
+        seed = {"cfg": cfg, "k1": cam["k1"], "k2": 0.0, "C": cam["C"], "dims": {"blue": cam["blue"], "doty": cam["doty"], "goal": 89.0},
+                "frame_index": names.index(frame), "r": cam["r"], "f": cam["f"]}
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True)
+        (work / "seed.json").write_text(json.dumps(seed))
+        set_status(game_id, step="Fitting the camera over the whole game (about 30 minutes)", pct=5)
+        calib_rink.main(str(fdir), str(work / "seed.json"), str(work))
+        rink, refs, n_good = pick_refs(work)
+        if n_good < 12:
+            raise ValueError(f"only {n_good} stills fit the rink lines well; the camera may need clicks on another still")
+        if not 84 <= rink["goal"] <= 95:      # faint goal lines: the fit wanders, so use the standard depth
+            rink["goal"], rink["goal_lines"] = 89.0, False
+        else:
+            rink["goal_lines"] = True
+        rink["refs"] = refs
+        for f in rdir.glob("ref_*.jpg"):
+            f.unlink()
+        for r in refs:
+            shutil.copy(work / r["file"], rdir / r["file"])
+        (rdir / "rink.json").write_text(json.dumps(rink, indent=1))
+        shutil.copy(work / "sheet.jpg", gdir(game_id) / "camera" / "sheet.jpg")
+        reg_p = DATA / "rinks" / "rinks.json"
+        reg = json.loads(reg_p.read_text()) if reg_p.exists() else {}
+        name = game.get("rink") if game.get("rink") not in (None, "", "Unknown rink") else key.replace("_", " ")
+        reg[key] = {"name": name, "refs": slug, "set_up": time.time(), "from_game": game_id}
+        reg_p.write_text(json.dumps(reg, indent=1))
+        game.update(rink_key=key, rink=name, refs=slug)
+        (gdir(game_id) / "game.json").write_text(json.dumps(game, indent=2))
+        vol.commit()
+        set_status(game_id, step="Mapping the game onto the rink (about 15 minutes)", pct=55, refs=len(refs),
+                   fit={"C": [round(c, 1) for c in rink["C"]], "goal": round(rink["goal"], 1), "blue": round(rink["blue"], 1)})
+        modal.Function.from_name("pucktracker-rink", "build").remote(game_id)
+        vol.reload()
+        set_status(game_id, step="Measuring the near boards, bench doors and end zones", pct=80)
+        tuned = tune(game_id, rdir)
+        rink = json.loads((rdir / "rink.json").read_text())
+        rink.update({k: v for k, v in tuned.items() if k != "goalie_peak_raw"})
+        (rdir / "rink.json").write_text(json.dumps(rink, indent=1))
+        vol.commit()
+        set_status(game_id, step="Redoing teams, dots and the sort page with the new settings", pct=85, tuned=tuned)
+        modal.Function.from_name("pucktracker-ingest", "finish_rink").remote(game_id, only_produce=True)
+        set_status(game_id, state="done", step="Camera set up", pct=100)
+        return {"rink": slug, "refs": len(refs), "tuned": tuned}
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        set_status(game_id, state="failed", error=str(e)[-300:])
+        raise
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=8, memory=16384, timeout=3 * 3600)
+def trial(game_id: str, frame: str, points: dict) -> dict:
+    """The fit part of setup() into tmp/camera_trial/<game>/, touching no rink or game: for testing on a
+    rink that is already set up by hand, to compare the two."""
+    import cv2
+    import shutil
+    import sys
+    sys.path.insert(0, "/root")
+    import calib_rink
+    vol.reload()
+    fdir = gdir(game_id) / "camera" / "frames"
+    work = DATA / "tmp" / "camera_trial" / game_id
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    cam = fit_seed({k: v for k, v in points.items() if k in SPOTS and v})
+    cfg = {k: v for k, v in json.loads(pathlib.Path("/root/cfg_template.json").read_text()).items() if k not in GEOM}
+    cfg["far_blue"] = far_mask_choice(cv2.imread(str(fdir / f"{frame}.jpg")), cam, cfg)
+    cfg["calib_goal"] = True
+    names = sorted(f.stem for f in fdir.glob("*.jpg"))
+    seed = {"cfg": cfg, "k1": cam["k1"], "k2": 0.0, "C": cam["C"], "dims": {"blue": cam["blue"], "doty": cam["doty"], "goal": 89.0},
+            "frame_index": names.index(frame), "r": cam["r"], "f": cam["f"]}
+    (work / "seed.json").write_text(json.dumps(seed))
+    calib_rink.main(str(fdir), str(work / "seed.json"), str(work))
+    rink, refs, n_good = pick_refs(work)
+    vol.commit()
+    return {"seed": cam, "far_blue": cfg["far_blue"], "C": rink["C"], "k1": rink["k1"], "k2": rink["k2"], "blue": rink["blue"],
+            "doty": rink["doty"], "goal": rink["goal"], "good": n_good, "refs": len(refs)}

@@ -318,7 +318,14 @@ def web():
         return JSONResponse(read_status(game_id) or {"state": "done"}, headers={"Cache-Control": "no-store"})
 
     # ------------------------------------------------ adding a game: chunked upload, then processing
-    RINKS = json.loads(pathlib.Path("/root/rinks.json").read_text())
+    def all_rinks():
+        """Rinks set up by hand (repo) plus those set up from the page (volume rinks/rinks.json)."""
+        r = json.loads(pathlib.Path("/root/rinks.json").read_text())
+        try:
+            r.update(json.loads(b"".join(vol.read_file("rinks/rinks.json"))))
+        except Exception:
+            pass
+        return r
     UP = DATA / "uploads"
     import re
     import uuid
@@ -326,7 +333,7 @@ def web():
     @api.get("/api/rinks")
     def rinks(req: Request):
         check(req)
-        return {k: v["name"] for k, v in RINKS.items()}
+        return {k: v["name"] for k, v in all_rinks().items()}
 
     @api.post("/api/upload/start")
     async def upload_start(req: Request):
@@ -422,6 +429,7 @@ def web():
         while gid in taken:
             gid = f"{date}-{n}"
             n += 1
+        RINKS = all_rinks()
         rink = b.get("rink") if b.get("rink") in RINKS else None
         opp = str(b.get("opponent") or "").strip()[:60]
         import datetime
@@ -703,6 +711,54 @@ def web():
         STATUS[f"train_{j}"] = {"state": "running", "step": "Starting a GPU", "pct": 1, "started": time.time(), "t": time.time(), "games": games}
         modal.Function.from_name("pucktracker-teammodel", "retrain").spawn(j, games)
         return {"ok": True, "jersey": j, "games": games}
+
+    # ------------------------------------------------ camera setup for a new rink (camera_app.py)
+    def cam_read(game_id: str, name: str):
+        try:
+            return b"".join(vol.read_file(f"games/{game_id}/camera/{name}"))
+        except Exception:
+            return None
+
+    @api.get("/api/games/{game_id}/camera")
+    def camera_status(game_id: str, req: Request):
+        check(req)
+        if game_id not in game_ids():
+            raise HTTPException(404)
+        st = json.loads(cam_read(game_id, "status.json") or b"{}")
+        st["frames"] = json.loads(cam_read(game_id, "frames.json") or b"[]")
+        st["sheet"] = cam_read(game_id, "sheet.jpg") is not None
+        return JSONResponse(st, headers={"Cache-Control": "no-store"})
+
+    @api.get("/api/games/{game_id}/camera/img/{name}.jpg")
+    def camera_img(game_id: str, name: str, req: Request):
+        check(req)
+        if game_id not in game_ids() or not (name.isdigit() or name == "sheet"):
+            raise HTTPException(404)
+        data = cam_read(game_id, "sheet.jpg" if name == "sheet" else f"frames/{name}.jpg")
+        if data is None:
+            raise HTTPException(404)
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+
+    @api.post("/api/games/{game_id}/camera/check")
+    async def camera_check(game_id: str, req: Request):
+        """Body {"frame": "00001", "points": {"center_far": [x, y], ...}} in full-size video pixels."""
+        check(req)
+        b = await req.json()
+        if game_id not in game_ids() or not str(b.get("frame", "")).isdigit():
+            raise HTTPException(400)
+        return modal.Function.from_name("pucktracker-camera", "check").remote(game_id, b["frame"], b.get("points") or {})
+
+    @api.post("/api/games/{game_id}/camera/setup")
+    async def camera_setup(game_id: str, req: Request):
+        check(req)
+        b = await req.json()
+        if game_id not in game_ids() or not str(b.get("frame", "")).isdigit():
+            raise HTTPException(400)
+        st = json.loads(cam_read(game_id, "status.json") or b"{}")
+        if st.get("state") == "running" and time.time() - st.get("t", 0) < 2 * 3600:
+            raise HTTPException(409, "The camera setup is already running.")
+        modal.Function.from_name("pucktracker-camera", "setup").spawn(game_id, b["frame"], b.get("points") or {})
+        return {"ok": True}
 
     @api.get("/rink")
     def rink_page(req: Request):

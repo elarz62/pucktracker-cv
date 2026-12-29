@@ -111,6 +111,18 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
 .train .hd{display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
 .train b{font-family:var(--display);text-transform:uppercase;letter-spacing:.06em;font-size:1rem}
 .pbar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+/* camera setup for a new rink */
+.cam{position:fixed;inset:0;background:rgba(10,14,20,.72);z-index:50;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:16px}
+.cam .box{background:var(--panel);color:var(--fg);border-radius:10px;padding:14px;max-width:1240px;width:100%;display:grid;grid-template-columns:1fr 250px;gap:14px}
+.cam canvas{width:100%;border-radius:6px;cursor:crosshair;display:block;background:#000}
+.cam .side{display:flex;flex-direction:column;gap:8px}
+.cam .ask{font-weight:600;font-size:16px}
+.cam .row{display:flex;gap:6px;flex-wrap:wrap}
+.cam ol{margin:0;padding-left:20px;font-size:13px}
+.cam ol li[data-on="1"]{font-weight:700;color:var(--accent)}
+.cam ol li[data-done="1"]::after{content:" ✓"}
+.cam ol li[data-skip="1"]{color:var(--muted);text-decoration:line-through}
+@media (max-width:820px){.cam .box{grid-template-columns:1fr}}
 .pbar i{display:block;height:100%;width:0;background:var(--accent);transition:width .6s ease}
 .pbar.run i{background:repeating-linear-gradient(45deg,var(--accent) 0 10px,color-mix(in srgb,var(--accent) 75%,#fff) 10px 20px);background-size:28px 28px;animation:barmove 1s linear infinite}
 @keyframes barmove{to{background-position:28px 0}}
@@ -283,6 +295,7 @@ let procTimer=0;
 async function showProc(id){ clearTimeout(procTimer); const el=document.getElementById('proc');
   let st=null; try{st=await (await fetch(`/api/games/${id}/status?v=${Date.now()}`)).json()}catch(_){}
   if(GAME!==id) return;
+  if(st&&st.state==='done'&&(st.steps||[]).some(s=>s.key==='rink'&&s.state==='setup')){ await camPanel(id); return st }
   if(!st||st.state==='done'){ el.hidden=!(st&&st.notes&&st.notes.length); if(st&&st.notes&&st.notes.length) el.innerHTML=`<h3>Game added</h3>${st.notes.map(n=>`<p class="status">${n}</p>`).join('')}`; return st }
   const steps=(st.steps||[]).map(s=>`<li data-s="${s.state}">${s.label}${s.state==='done'?' ✓':s.state==='running'?' …':s.state==='skipped'?' (skipped)':s.state==='failed'?' (failed)':''}${s.note?` <span class="n">${s.note}</span>`:''}</li>`).join('');
   const mins=st.started?Math.round((Date.now()/1000-st.started)/60):0;
@@ -704,5 +717,70 @@ async function showTraining(id){ clearTimeout(trainTimer); const el=document.get
     if(trainWasRunning&&st&&st.state==='done'){ trainWasRunning=false; const t=vid.currentTime; loadGame(id).then(()=>vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t},{once:true})) }
   }
   el.innerHTML=html; el.hidden=false;
+}
+
+/* ---------------- camera setup for a new rink (camera_app.py) ----------------
+   The person clicks known spots on one still; a quick fit shows the rink lines it implies, then the full
+   fit runs over the whole game (about an hour with the rink build) and the rink view appears. */
+const CAM_SPOTS=[['center_far','Center red line, where it meets the far boards',0,42.5],['blue_left_far','Left blue line, where it meets the far boards',-25,42.5],
+  ['blue_right_far','Right blue line, where it meets the far boards',25,42.5],['dot_far_left','Far-left neutral zone dot (between center and the left blue line)',-20,22],
+  ['dot_far_right','Far-right neutral zone dot',20,22],['dot_near_left','Near-left neutral zone dot',-20,-22],['dot_near_right','Near-right neutral zone dot',20,-22],['center_dot','Center ice dot',0,0]];
+let camTimer=0;
+async function camPanel(id){ clearTimeout(camTimer); const el=document.getElementById('proc'); if(GAME!==id) return;
+  let c={}; try{c=await (await fetch(`/api/games/${id}/camera?v=${Date.now()}`)).json()}catch(_){}
+  el.hidden=false;
+  if(c.state==='running'){ el.innerHTML=`<h3>Setting up the camera · ${c.pct||0}%</h3><div class="pbar run"><i style="width:${Math.max(3,c.pct||0)}%"></i></div><p class="status">${c.step||''}. About an hour in all. You can close this page.</p>${c.sheet?`<p class="status">Fitted lines on stills from the game:</p><img src="/api/games/${id}/camera/img/sheet.jpg?v=${c.t}" style="width:100%;border-radius:6px" alt="Rink lines drawn over stills from the game">`:''}`;
+    camTimer=setTimeout(()=>camPanel(id),30000); return }
+  if(c.state==='done'){ await loadTabs(); loadGame(id); return }
+  const ready=(c.frames||[]).length>0;
+  el.innerHTML=`<h3>Set up the camera for this rink</h3><p class="status">This rink is new, so its camera needs a one-time setup before the rink view can be built. You click up to 8 spots on one still (about a minute), check the lines, and the rest runs on its own. Every later game at this rink skips this step.</p>
+    ${c.state==='failed'?`<p class="status" style="color:#c62828">The last setup stopped: ${String(c.error||'').replace(/</g,'&lt;')}. Try again, maybe on a different still.</p>`:''}
+    <button class="tool" id="camGo" ${ready?'':'disabled'}>${ready?'Set up camera':'Getting stills from the game…'}</button>`;
+  if(ready) document.getElementById('camGo').onclick=()=>camDialog(id,c.frames); else camTimer=setTimeout(()=>camPanel(id),20000);
+}
+function camDialog(id,frames){
+  const wrap=document.createElement('div'); wrap.className='cam'; wrap.innerHTML=`<div class="box" role="dialog" aria-label="Set up camera">
+    <div><canvas id="camCv" width="1280" height="720"></canvas><div class="row" style="margin-top:6px;align-items:center">
+      <button class="tool" id="camPrev">◀ Earlier still</button><button class="tool" id="camNext">Later still ▶</button><span class="status" id="camWhen"></span></div></div>
+    <div class="side"><div class="status">Click this spot on the still:</div><div class="ask" id="camAsk"></div>
+      <svg id="camMap" viewBox="-104 -46 208 92" style="width:100%;background:var(--ice);border-radius:6px"></svg>
+      <div class="row"><button class="tool" id="camSkip">Can't see it, skip</button><button class="tool" id="camUndo">Undo</button></div>
+      <ol id="camList"></ol>
+      <div class="row"><button class="tool" id="camCheck" disabled>Check lines</button><button class="tool" id="camStart" disabled>Looks right, start</button></div>
+      <div class="status" id="camMsg">Pick a still that shows center ice. The first one is right after puck drop.</div>
+      <button class="tool" id="camClose">Cancel</button></div></div>`;
+  document.body.appendChild(wrap);
+  const cv=wrap.querySelector('#camCv'), cx=cv.getContext('2d'), img=new Image(); let fi=0, pts={}, step=0, lines=null;
+  const $=q=>wrap.querySelector(q), msg=t=>$('#camMsg').textContent=t;
+  const map=$('#camMap'); map.innerHTML=`<rect x="-100" y="-42.5" width="200" height="85" rx="28" fill="none" stroke="#889" stroke-width="1"/><line x1="0" y1="-42.5" x2="0" y2="42.5" stroke="#d0312d" stroke-width="1.2"/>
+    <line x1="-25" y1="-42.5" x2="-25" y2="42.5" stroke="#2c5fb8" stroke-width="1.2"/><line x1="25" y1="-42.5" x2="25" y2="42.5" stroke="#2c5fb8" stroke-width="1.2"/>
+    <line x1="-89" y1="-38" x2="-89" y2="38" stroke="#d0312d" stroke-width=".6"/><line x1="89" y1="-38" x2="89" y2="38" stroke="#d0312d" stroke-width=".6"/>
+    ${CAM_SPOTS.map(([k,,x,y])=>`<circle data-k="${k}" cx="${x}" cy="${-y}" r="2" fill="#556"/>`).join('')}<text x="0" y="45" font-size="6" text-anchor="middle" fill="#667">camera side</text>`;
+  function render(){ cx.drawImage(img,0,0,cv.width,cv.height); const k=cv.width/1920;
+    if(lines){ const col={red:'#ff3b30',blue:'#3d7bff',boards:'#ffd400',dots:'#ff3b30'}; for(const [n,ls] of Object.entries(lines)) for(const l of ls){ cx.strokeStyle=cx.fillStyle=col[n]; cx.lineWidth=2;
+      if(n==='dots'){ if(l.length){cx.beginPath(); cx.arc(l[0][0]*k,l[0][1]*k,6,0,7); cx.stroke()} continue }
+      cx.beginPath(); l.forEach((q,i)=>i?cx.lineTo(q[0]*k,q[1]*k):cx.moveTo(q[0]*k,q[1]*k)); cx.stroke() } }
+    CAM_SPOTS.forEach(([key],i)=>{const q=pts[key]; if(!q) return; cx.fillStyle='#00e5ff'; cx.strokeStyle='#000'; cx.lineWidth=2; cx.beginPath(); cx.arc(q[0]*k,q[1]*k,6,0,7); cx.fill(); cx.stroke();
+      cx.font='bold 16px system-ui'; cx.strokeText(i+1,q[0]*k+9,q[1]*k-8); cx.fillText(i+1,q[0]*k+9,q[1]*k-8)});
+    const cur=CAM_SPOTS[step]; $('#camAsk').textContent=cur?`${step+1}. ${cur[1]}`:'All spots done. Press Check lines.';
+    map.querySelectorAll('circle').forEach(c=>{const on=cur&&c.dataset.k===cur[0]; c.setAttribute('r',on?4:2); c.setAttribute('fill',on?'#ff3b30':pts[c.dataset.k]?'#00a3c4':'#556')});
+    $('#camList').innerHTML=CAM_SPOTS.map(([key,l],i)=>`<li data-on="${i===step?1:0}" data-done="${pts[key]?1:0}" data-skip="${i<step&&!pts[key]?1:0}">${l}</li>`).join('');
+    const n=Object.keys(pts).length; $('#camCheck').disabled=n<5; $('#camStart').disabled=!lines; }
+  function load(){ img.onload=()=>{cv.width=1280; cv.height=Math.round(1280*img.naturalHeight/img.naturalWidth); render()}; img.src=`/api/games/${id}/camera/img/${frames[fi]}.jpg`;
+    const s=+frames[fi]; $('#camWhen').textContent=`Still ${fi+1} of ${frames.length} · game time ${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`; pts={}; step=0; lines=null; }
+  $('#camPrev').onclick=()=>{fi=Math.max(0,fi-1); load()}; $('#camNext').onclick=()=>{fi=Math.min(frames.length-1,fi+1); load()};
+  cv.onclick=e=>{ if(step>=CAM_SPOTS.length) return; const r=cv.getBoundingClientRect(); pts[CAM_SPOTS[step][0]]=[(e.clientX-r.left)/r.width*1920,(e.clientY-r.top)/r.height*1080]; step++; lines=null; render() };
+  $('#camSkip').onclick=()=>{ if(step<CAM_SPOTS.length){step++; lines=null; render()} };
+  $('#camUndo').onclick=()=>{ if(step>0){step--; delete pts[CAM_SPOTS[step][0]]; lines=null; render()} };
+  $('#camClose').onclick=()=>wrap.remove();
+  $('#camCheck').onclick=async()=>{ msg('Fitting a camera to your clicks…'); $('#camCheck').disabled=true;
+    try{ const r=await (await fetch(`/api/games/${id}/camera/check`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:frames[fi],points:pts})})).json();
+      lines=r.ok?r.lines:null; render(); msg(r.ok?'Red, blue and yellow lines should sit on the center line, blue lines and boards. If they do, start. If not, undo the click that looks off.':(r.error||'That did not fit.')) }
+    catch(_){ msg('Could not check. Try again.') } $('#camCheck').disabled=false };
+  $('#camStart').onclick=async()=>{ $('#camStart').disabled=true; msg('Starting…');
+    try{ const r=await fetch(`/api/games/${id}/camera/setup`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:frames[fi],points:pts})});
+      if(!r.ok) throw new Error(await r.text()); wrap.remove(); setTimeout(()=>camPanel(id),1500) }
+    catch(e){ msg('Could not start: '+String(e.message||e).slice(0,160)); $('#camStart').disabled=false } };
+  load();
 }
 </script></body></html>
