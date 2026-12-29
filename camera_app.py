@@ -342,14 +342,16 @@ def tune(game_id: str, rdir: pathlib.Path) -> dict:
     rink = json.loads((rdir / "rink.json").read_text())
     rd = gdir(game_id) / "rink"
     b, g = rink["blue"], rink.get("goal_map", rink["goal"])
-    xs, ys = [], []
+    xs, ys, gs = [], [], []
+    goalies = set(json.loads((rd / "meta.json").read_text()).get("goalies", []))
     for f in sorted(rd.glob("[0-9]*.json"), key=lambda p: int(p.stem)):
         for _, ds in json.loads(f.read_text())["frames"][::2]:
             for d in ds:
                 if len(d) > 4 and d[4] == 0:
                     xs.append(d[1])
                     ys.append(d[2])
-    X, Y = np.array(xs), np.array(ys)
+                    gs.append(d[0] in goalies)
+    X, Y, GL = np.array(xs), np.array(ys), np.array(gs, bool)
     sx, ax = np.sign(X), np.abs(X)
     raw = sx * np.where(ax <= 25, ax * b / 25, b + (ax - 25) * (g - b) / 64)
     out = {}
@@ -357,7 +359,13 @@ def tune(game_id: str, rdir: pathlib.Path) -> dict:
     h, e = np.histogram(Y, bins=np.arange(-46, -27, 1.0))
     base = max(np.median(h[e[:-1] >= -34]), 1)
     spike = [e[i] for i in range(len(h)) if e[i] < -34 and h[i] > 3 * base]
-    dmin = float(min(-34.0, max(-42.0, max(spike) + 1.5))) if spike else -42.0
+    if spike:
+        dmin = float(min(-34.0, max(-42.0, max(spike) + 1.5)))
+    else:
+        # no bench spike: the camera fit can squeeze the near side (Haverhill Blue: dots stop at -38), so cut
+        # just inside where the dots start
+        lo = [e[i] for i in range(len(h)) if h[i] > 0.05 * h.max()]
+        dmin = float(min(-34.0, max(-42.0, lo[0]))) if lo else -42.0
     out["dot_y_min"] = out["near_boards_y"] = round(dmin, 1)
     # bench doors and fans at the netting: bumps along the near boards, just inside the cutoff
     near = (Y >= dmin) & (Y < dmin + 5)
@@ -371,12 +379,14 @@ def tune(game_id: str, rdir: pathlib.Path) -> dict:
             else:
                 zones.append([e[i], e[i + 1]])
     out["bench_zones"] = [[float(z[0]), float(z[1]), round(dmin + 5, 1)] for z in zones if z[1] - z[0] <= 30]
-    # end-zone depth: goalies (on the center line of the rink, deep) should land 84 to 86 ft out
-    gx = np.abs(raw[(np.abs(Y) < 4) & (np.abs(X) > 70)])
-    if len(gx) > 500:
-        h, e = np.histogram(gx, bins=np.arange(60, 100, 1.0))
-        peak = e[int(np.argmax(h))] + 0.5
-        out["goal_map"] = round(float(min(95.0, max(78.0, b + (peak - b) * 64 / 60))), 1)
+    # end-zone depth: the goalies' dots near the middle of each net should land 84 to 86 ft out. The camera fit
+    # can squeeze the ends a lot (Haverhill Blue goalies at about 64 raw ft), so look well inside the zone.
+    gx = np.abs(raw[GL & (np.abs(Y) < 6) & (np.abs(X) > 50)])
+    if len(gx) > 300:
+        h, e = np.histogram(gx, bins=np.arange(45, 100, 1.0))
+        k = np.convolve(h, np.ones(3) / 3, "same")
+        peak = e[int(np.argmax(k))] + 0.5
+        out["goal_map"] = round(float(min(95.0, max(60.0, b + (peak - b) * 64 / 60))), 1)
         out["goalie_peak_raw"] = round(float(peak), 1)
     return out
 
@@ -464,6 +474,27 @@ def finish_setup(game_id, game, key, slug, seed):
         traceback.print_exc()
         set_status(game_id, state="failed", error=str(e)[-300:])
         raise
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=2, memory=8192, timeout=3600)
+def retune(game_id: str, slug: str) -> dict:
+    """Measure the near boards, bench doors and end-zone depth again from the current dots and rebuild."""
+    vol.reload()
+    rdir = DATA / "rinks" / slug
+    rink = json.loads((rdir / "rink.json").read_text())
+    rink.pop("goal_map", None)
+    (rdir / "rink.json").write_text(json.dumps(rink, indent=1))
+    vol.commit()
+    modal.Function.from_name("pucktracker-rink", "build").remote(game_id, only_produce=True)
+    vol.reload()
+    tuned = tune(game_id, rdir)
+    rink = json.loads((rdir / "rink.json").read_text())
+    rink.update({k: v for k, v in tuned.items() if k != "goalie_peak_raw"})
+    (rdir / "rink.json").write_text(json.dumps(rink, indent=1))
+    vol.commit()
+    modal.Function.from_name("pucktracker-ingest", "finish_rink").remote(game_id, only_produce=True)
+    set_status(game_id, tuned=tuned)
+    return tuned
 
 
 @app.function(image=image, volumes={str(DATA): vol}, cpu=8, memory=16384, timeout=4 * 3600)
