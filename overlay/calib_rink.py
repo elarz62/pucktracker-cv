@@ -267,7 +267,7 @@ def main(frdir, seedf, outdir):
         q[f] = row_
     gate = {"red": 0, "blue": 1, "far": 2}
     gk = [gate[k] for k in cfg.get("calib_gate", ["red", "blue", "far"])]
-    good = [f for f in use if all(q[f][i] is None or q[f][i] <= 4 for i in gk) and sum(q[f][i] is not None for i in gk) >= 2]
+    good = [f for f in use if all(q[f][i] is None or q[f][i] <= 4 for i in gk) and sum(q[f][i] is not None for i in gk) >= min(2, len(gk))]
     np.savez(outdir / "poses.npz", names=np.array([files[f].stem for f in use]), X=X)
     print("frames fitting within 4 px:", len(good), "of", len(use))
     refs = []

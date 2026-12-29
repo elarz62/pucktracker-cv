@@ -243,7 +243,9 @@ def pick_refs(work: pathlib.Path, keep: int = 40):
         red, blue, far = q
         if far is not None and far > 2.5:
             continue
-        if red is not None and red > 4:
+        if red is not None and red > 4 and "red" in rink.get("paint_ok", ["red"]):
+            continue
+        if blue is not None and blue > 4 and "blue" in rink.get("paint_ok", []):
             continue
         zx = Rot.from_rotvec(r["r"]).as_matrix()[2]          # where the camera looks
         good.append((float(np.arctan2(zx[0], zx[1])), (far or 0) + (blue or 0), r))
@@ -279,6 +281,40 @@ def run_fit(fdir, seed: dict, work: pathlib.Path, log=print):
             rink["goal_lines"] = True
         rink["calib_goal"] = with_goal
         return rink, refs, n_good
+
+
+def paint_thresholds(im, cam, cfg) -> dict:
+    """Faint paint (Haverhill Blue: pinkish center line, pale blue lines) needs lower color thresholds. For
+    each line color take the strictest threshold at which the clicked camera's lines land on paint, unless the
+    mask then covers too much of the picture to mean anything. Lines that never land are left out of the
+    checks that pick reference stills."""
+    import numpy as np
+    import sys
+    sys.path.insert(0, "/root")
+    from calib_rink import masks, project, bilinear, S, world
+    WM = world({"blue": 25.0, "goal": 89.0, "doty": 22.0}, False)
+    ok = {}
+    for k, key, ths in (("red", "tred", (20, 15, 12, 10, 8, 6)), ("blue", "tblue", (15, 12, 10, 8))):
+        p, inview = project(WM[k], np.array(cam["C"]), np.array(cam["r"]), cam["f"], cam["k1"], 0.0)
+        for t in ths:
+            m = masks(im, {**cfg, key: t})[k]
+            q = p[inview] * S
+            h, w = m.shape
+            ins = (q[:, 0] > 0) & (q[:, 0] < w - 1) & (q[:, 1] > 0) & (q[:, 1] < h - 1)
+            if ins.sum() < 10:
+                break
+            d = float(np.median(bilinear(m, q[ins]))) / S
+            if (m == 0).mean() > 0.08:
+                break
+            if d <= 2.5:
+                cfg[key] = t
+                ok[k] = t
+                break
+    gate = [k for k in ("blue", "far") if k == "far" or k in ok] + (["red"] if "red" in ok and "blue" not in ok else [])
+    cfg["calib_gate"] = gate
+    cfg["paint_ok"] = sorted(ok) + ["far"]
+    print("paint thresholds", ok, "gate", gate)
+    return ok
 
 
 def far_mask_choice(im, cam, cfg) -> bool:
@@ -368,10 +404,28 @@ def setup(game_id: str, frame: str, points: dict) -> dict:
         cfg = {k: v for k, v in json.loads(pathlib.Path("/root/cfg_template.json").read_text()).items() if k not in GEOM}
         im = cv2.imread(str(fdir / f"{frame}.jpg"))
         cfg["far_blue"] = far_mask_choice(im, cam, cfg)
+        paint_thresholds(im, cam, cfg)
         cfg["calib_goal"] = True
         names = sorted(f.stem for f in fdir.glob("*.jpg"))
         seed = {"cfg": cfg, "k1": cam["k1"], "k2": 0.0, "C": cam["C"], "dims": {"blue": cam["blue"], "doty": cam["doty"], "goal": 89.0},
-                "frame_index": names.index(frame), "r": cam["r"], "f": cam["f"]}
+                "frame_index": names.index(frame), "r": cam["r"], "f": cam["f"], "frame": frame}
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "seed.json").write_text(json.dumps(seed))
+        vol.commit()
+        return finish_setup(game_id, game, key, slug, seed)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        set_status(game_id, state="failed", error=str(e)[-300:])
+        raise
+
+
+def finish_setup(game_id, game, key, slug, seed):
+    import shutil
+    rdir = DATA / "rinks" / slug
+    work = rdir / "work"
+    fdir = gdir(game_id) / "camera" / "frames"
+    try:
         set_status(game_id, step="Fitting the camera over the whole game (30 to 60 minutes)", pct=5)
         rink, refs, n_good = run_fit(fdir, seed, work)
         if n_good < 12:
@@ -410,6 +464,33 @@ def setup(game_id: str, frame: str, points: dict) -> dict:
         traceback.print_exc()
         set_status(game_id, state="failed", error=str(e)[-300:])
         raise
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=8, memory=16384, timeout=4 * 3600)
+def resume(game_id: str, redo_thresholds: bool = True) -> dict:
+    """Run the setup again from the saved clicks (rinks/<slug>/seed.json, or the last fit's seed)."""
+    import cv2
+    vol.reload()
+    game = load_game(game_id)
+    key = rink_key(game)
+    slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")
+    rdir = DATA / "rinks" / slug
+    sp = rdir / "seed.json" if (rdir / "seed.json").exists() else rdir / "work" / "seed.json"
+    seed = json.loads(sp.read_text())
+    names = sorted(f.stem for f in (gdir(game_id) / "camera" / "frames").glob("*.jpg"))
+    frame = seed.get("frame") or names[seed["frame_index"]]
+    if redo_thresholds:
+        im = cv2.imread(str(gdir(game_id) / "camera" / "frames" / f"{frame}.jpg"))
+        cam = {"C": seed["C"], "r": seed["r"], "f": seed["f"], "k1": seed["k1"]}
+        cfg = {k: v for k, v in json.loads(pathlib.Path("/root/cfg_template.json").read_text()).items() if k not in GEOM}
+        cfg["far_blue"] = far_mask_choice(im, cam, cfg)
+        paint_thresholds(im, cam, cfg)
+        seed["cfg"] = cfg
+        seed["frame"] = frame
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "seed.json").write_text(json.dumps(seed))
+    set_status(game_id, state="running", error=None, pct=5, rink=slug, started=time.time())
+    return finish_setup(game_id, game, key, slug, seed)
 
 
 @app.function(image=image, volumes={str(DATA): vol}, cpu=8, memory=16384, timeout=3 * 3600)
