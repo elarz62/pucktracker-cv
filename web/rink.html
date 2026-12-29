@@ -775,7 +775,7 @@ function camDialog(id,frames){
   $('#camClose').onclick=()=>wrap.remove();
   $('#camCheck').onclick=async()=>{ msg('Fitting a camera to your clicks…'); $('#camCheck').disabled=true;
     try{ const r=await (await fetch(`/api/games/${id}/camera/check`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:frames[fi],points:pts})})).json();
-      lines=r.ok?r.lines:null; render(); msg(r.ok?'Red, blue and yellow lines should sit on the center line, blue lines and boards. If they do, start. If not, undo the click that looks off.':(r.error||'That did not fit.')) }
+      lines=r.ok?r.lines:null; render(); msg(r.ok?((r.camera&&r.camera.note?r.camera.note+' ':'')+'Red, blue and yellow lines should sit on the center line, blue lines and boards, and the red circles on the dots. If they do, start. If not, undo the click that looks off.'):(r.error||'That did not fit.')) }
     catch(_){ msg('Could not check. Try again.') } $('#camCheck').disabled=false };
   $('#camStart').onclick=async()=>{ $('#camStart').disabled=true; msg('Starting…');
     try{ const r=await fetch(`/api/games/${id}/camera/setup`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:frames[fi],points:pts})});

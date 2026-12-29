@@ -111,6 +111,26 @@ def look_at(C):
 
 
 def fit_seed(points: dict) -> dict:
+    """Camera from the clicks. A spot that is hard to see (Haverhill Blue's far neutral dots) is easy to
+    misplace, so when the clicks don't agree, up to 2 of them are left out and named in the result."""
+    cam = _fit_seed(points)
+    if cam["err_px"] <= 12 or len(cam["used"]) < 7:
+        return cam
+    import itertools
+    best = cam
+    for n in (1, 2):
+        for drop in itertools.combinations(cam["used"], n):
+            if len(cam["used"]) - n < 6:
+                continue
+            c = _fit_seed({k: v for k, v in points.items() if k not in drop}, start=cam["_v"])
+            if c["err_px"] < best["err_px"] * 0.6 and c["err_px"] <= 15:
+                best = {**c, "dropped": list(drop)}
+        if best is not cam:
+            break
+    return best
+
+
+def _fit_seed(points: dict, start=None) -> dict:
     """Camera (turn r, zoom f, position C, lens k1) from the clicked spots. Tries a few starting places."""
     import numpy as np
     from scipy.optimize import least_squares
@@ -119,7 +139,8 @@ def fit_seed(points: dict) -> dict:
     from calib_rink import Hcam, dist
     keys = [k for k in SPOTS if points.get(k)]
     px = np.array([points[k] for k in keys], float)
-    free = False   # fitting lens and line spacing from 8 clicks wanders (tested on Methuen); the full fit refines them
+    free = False   # fitting line spacing from 8 clicks wanders (tested on Methuen); the full fit refines it
+    free_k1 = len(keys) >= 6       # wide lenses bend the lines a lot (Haverhill Blue): fit k1 when there are enough clicks
 
     def world(v):
         b, dy = (v[8], v[9]) if free else (25.0, 22.0)
@@ -127,7 +148,7 @@ def fit_seed(points: dict) -> dict:
 
     def res(v):
         r, f, C = v[:3], v[3], v[4:7]
-        k1 = v[7] if free else 0.0
+        k1 = v[7] if free_k1 else 0.0
         P = world(v)
         w = np.c_[P, np.ones(len(P))] @ Hcam(r, f, C).T
         if (w[:, 2] <= 1e-6).any():
@@ -137,9 +158,11 @@ def fit_seed(points: dict) -> dict:
     lo = np.r_[-np.pi, -np.pi, -np.pi, 250, -30, -120, 3, -0.4, 21, 19]
     hi = np.r_[np.pi, np.pi, np.pi, 4000, 30, -25, 60, 0.4, 29, 24.5]
     best = None
-    for C0 in ([0, -45, 12], [0, -55, 18], [0, -40, 9], [0, -65, 25], [5, -50, 15], [-5, -50, 15]):
-        for f0 in (900, 1500, 2400):
-            v0 = np.r_[look_at(C0), f0, C0, 0.0, 25.0, 22.0]
+    grid = [np.r_[look_at(C0), f0, C0, 0.0, 25.0, 22.0]
+            for C0 in ([0, -45, 12], [0, -55, 18], [0, -40, 9], [0, -65, 25], [5, -50, 15], [-5, -50, 15]) for f0 in (900, 1500, 2400)]
+    starts = [np.asarray(start, float)] + grid[1::4] if start is not None else grid
+    for v0 in starts:
+        if True:
             try:
                 s = least_squares(res, v0, loss="soft_l1", f_scale=10, bounds=(lo, hi))
             except Exception:
@@ -149,8 +172,8 @@ def fit_seed(points: dict) -> dict:
                 best = (err, s.x)
     err, v = best
     return {"r": [float(a) for a in v[:3]], "f": float(v[3]), "C": [float(a) for a in v[4:7]],
-            "k1": float(v[7]) if free else 0.0, "blue": float(v[8]) if free else 25.0, "doty": float(v[9]) if free else 22.0,
-            "err_px": round(err, 1), "used": keys}
+            "k1": float(v[7]) if free_k1 else 0.0, "blue": float(v[8]) if free else 25.0, "doty": float(v[9]) if free else 22.0,
+            "err_px": round(err, 1), "used": keys, "_v": [float(a) for a in v]}
 
 
 def lines_px(cam: dict, dims=None) -> dict:
@@ -184,6 +207,10 @@ def check(game_id: str, frame: str, points: dict) -> dict:
     if len(pts) < 5:
         return {"ok": False, "error": "Click at least 5 of the spots (skip the ones you can't see)."}
     cam = fit_seed(pts)
+    names = dict(zip(SPOTS, ["center line at the far boards", "left blue line at the far boards", "right blue line at the far boards",
+                             "far-left dot", "far-right dot", "near-left dot", "near-right dot", "center dot"]))
+    if cam.get("dropped"):
+        cam["note"] = "Left out " + " and ".join(names[k] for k in cam["dropped"]) + ": they didn't agree with your other clicks."
     return {"ok": cam["err_px"] <= MAX_ERR, "camera": cam, "lines": lines_px(cam, {"blue": cam["blue"], "doty": cam["doty"]}),
             "error": None if cam["err_px"] <= MAX_ERR else
             f"Those clicks don't fit a camera (off by {cam['err_px']} px). Check that each click is on the spot the guide shows."}
