@@ -181,7 +181,7 @@ def lines_px(cam: dict, dims=None) -> dict:
     import numpy as np
     import sys
     sys.path.insert(0, "/root")
-    from calib_rink import project
+    from calib_rink import Hcam, dist
     d = {"blue": 25.0, "goal": 89.0, "doty": 22.0, **(dims or {})}
     b, g = d["blue"], d["goal"]
     ys = np.linspace(-W, W, 60)
@@ -191,12 +191,27 @@ def lines_px(cam: dict, dims=None) -> dict:
             "boards": [np.c_[xs, np.full_like(xs, W)], np.c_[xs, np.full_like(xs, -W)]],
             "dots": [np.array([[sx * 20, sy * d["doty"]]]) for sx in (-1, 1) for sy in (-1, 1)] + [np.array([[0.0, 0.0]])]}
     out = {}
+    H = Hcam(np.array(cam["r"]), cam["f"], np.array(cam["C"]))
     for k, ls in segs.items():
         out[k] = []
         for P in ls:
-            p, ok = project(P, np.array(cam["C"]), np.array(cam["r"]), cam["f"], cam.get("k1", 0.0), cam.get("k2", 0.0))
-            ok &= (p[:, 0] > -500) & (p[:, 0] < 2420) & (p[:, 1] > -500) & (p[:, 1] < 1580)
-            out[k].append([[round(float(a), 1), round(float(c), 1)] for (a, c), o in zip(p, ok) if o])
+            w = np.c_[P, np.ones(len(P))] @ H.T
+            ok = w[:, 2] > 1e-6
+            u = np.full((len(P), 2), 1e9)
+            u[ok] = w[ok, :2] / w[ok, 2:]
+            # only what the lens actually sees: lens bend is a polynomial that folds far-off points back into view
+            ok &= (u[:, 0] > -150) & (u[:, 0] < 2070) & (u[:, 1] > -150) & (u[:, 1] < 1230)
+            p = np.zeros_like(u)
+            p[ok] = dist(u[ok], cam.get("k1", 0.0), cam.get("k2", 0.0))
+            run = []
+            for q, o in zip(p, ok):
+                if o:
+                    run.append([round(float(q[0]), 1), round(float(q[1]), 1)])
+                elif run:
+                    out[k].append(run)
+                    run = []
+            if run:
+                out[k].append(run)
     return out
 
 
