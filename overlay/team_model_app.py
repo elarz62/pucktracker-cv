@@ -626,6 +626,19 @@ def teamcut(game_id: str, part: int, jersey: str, apply: bool = False, strict: b
            "bright": bstat}
     (od / "teamcut.json").write_text(json.dumps({"applied": bool(apply), "fps": fps, "stats": res,
                                                   "cuts": {str(k): v for k, v in cuts.items()}}))
+    # keep the model's look at every sample (twice a second per track), under the track id each sample ends up
+    # with after the cuts: the rink build colors stretches of a track from these (a click colors its stretch
+    # and carries until the model clearly sees someone else)
+    s_tid = np.array([t for t, _ in keys])
+    s_fr = np.array([fr for _, fr in keys])
+    fin = s_tid.copy()
+    for t, pieces in cuts.items():
+        sel = s_tid == t
+        for pc in pieces[1:]:
+            fin[sel & (s_fr >= pc["from"]) & (s_fr < pc["to"])] = pc["id"]
+    if apply:
+        np.savez_compressed(od / "team_samples.npz", tid=fin.astype(np.int32), frame=s_fr.astype(np.int32),
+                            P=P.astype(np.float16), classes=np.array(classes))
     if apply:
         tid = tr.track_id.values.copy()
         fr = tr.frame.values

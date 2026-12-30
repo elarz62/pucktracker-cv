@@ -660,13 +660,109 @@ def load_fixes(rk):
                 timed.pop(k, None)
             else:
                 timed.setdefault(k, []).append((float(e["t"]), e["team"]))
+    clicks = {k: list(v) for k, v in timed.items()}   # every click with a time, for stretch coloring
     for k, es in list(timed.items()):
         if len({tm for _, tm in es}) == 1:   # one color however often clicked: a plain whole-track fix
             fixes[k] = es[-1][1]
             del timed[k]
         else:
             fixes.pop(k, None)
-    return fixes, timed
+    return fixes, timed, clicks
+
+
+SEG_IOU = 0.15     # a crossing: this track's box overlaps another this much (where trackers swap people)
+SEG_SURE = 0.6     # the model "clearly sees" a team in a stretch: mean probability at least this, 2+ looks
+
+
+def stretch_colors(gq, tid, clicks, others, samp, letters):
+    """Color one clicked track stretch by stretch (Eric 2026-12-30: one click should be enough when the
+    tracker hands the box to another kid). The track is cut at every crossing. The stretch holding a click
+    takes its color, and the color carries over crossings to the neighbouring stretches until the model's
+    own looks at a stretch (twice a second, saved by the swap check) clearly show another team. Stretches
+    no click reaches take the model's color for that stretch. Returns [(rows, team, by_hand)] or None
+    when there are no model looks for this track."""
+    import numpy as np
+    if samp is None:
+        return None
+    frs, P = samp
+    lo_, hi_ = gq.mt.iloc[0] - 1.0, gq.mt.iloc[-1] + 1.0
+    ent = [e for e in clicks if lo_ <= e[0] <= hi_]
+    if not ent:
+        return None
+    # crossings: peaks of this box's overlap with any other box
+    o = others[(others.track_id != tid) & others.frame.isin(gq.frame)]
+    m = gq[["frame", "mt", "x1", "y1", "x2", "y2"]].merge(o[["frame", "x1", "y1", "x2", "y2"]], on="frame", suffixes=("", "_o"))
+    cuts = []
+    if len(m):
+        iw = (np.minimum(m.x2, m.x2_o) - np.maximum(m.x1, m.x1_o)).clip(0)
+        ih = (np.minimum(m.y2, m.y2_o) - np.maximum(m.y1, m.y1_o)).clip(0)
+        inter = iw * ih
+        m = m.assign(iou=inter / ((m.x2 - m.x1) * (m.y2 - m.y1) + (m.x2_o - m.x1_o) * (m.y2_o - m.y1_o) - inter))
+        pk = m.groupby("frame").agg(mt=("mt", "first"), iou=("iou", "max")).sort_values("mt")
+        on = pk.iou.values >= SEG_IOU
+        j = 0
+        while j < len(pk):
+            if on[j]:
+                k = j
+                while k + 1 < len(pk) and on[k + 1] and pk.mt.values[k + 1] - pk.mt.values[k] < 0.5:
+                    k += 1
+                cuts.append(float(pk.mt.values[j + int(np.argmax(pk.iou.values[j:k + 1]))]))
+                j = k + 1
+            else:
+                j += 1
+    edges = [-1e18] + cuts + [1e18]
+    segs = []
+    for lo, hi in zip(edges, edges[1:]):
+        sub = gq[(gq.mt >= lo) & (gq.mt < hi)]
+        if not len(sub):
+            continue
+        sel = (frs >= sub.frame.min()) & (frs <= sub.frame.max())
+        call, weak = None, None
+        if sel.sum() >= 2:
+            mp = P[sel].mean(0)
+            best = max([c for c in letters if c != "g"], key=lambda c: mp[letters[c]])
+            weak = best
+            if mp[letters[best]] >= SEG_SURE:
+                call = best
+            elif "g" in letters and mp[letters["g"]] >= SEG_SURE:
+                call = "g"   # clearly a goalie: a skater's click doesn't carry onto him (Dec 28 1:21, 95/85)
+        segs.append([sub, lo, hi, call, None, weak])
+    if not segs:
+        return None
+    # clicks: the latest click inside a stretch decides it
+    for t_, tm in ent:
+        for sg in segs:
+            if sg[1] <= t_ < sg[2] or (sg is segs[0] and t_ < sg[2]) or (sg is segs[-1] and t_ >= sg[1]):
+                sg[4] = tm
+                break
+    # carry each click outwards, nearest first, until the model clearly sees another team
+    owner = [sg[4] for sg in segs]
+    frontier = [j for j, v in enumerate(owner) if v]
+    while frontier:
+        nxt = []
+        for j in frontier:
+            for k in (j - 1, j + 1):
+                if 0 <= k < len(segs) and owner[k] is None and segs[k][4] is None:
+                    c = segs[k][3]
+                    if c is None or c == owner[j] or (owner[j] == "x"):
+                        owner[k] = owner[j]
+                        nxt.append(k)
+        frontier = nxt
+    out = []
+    for sg, ow in zip(segs, owner):
+        if len(sg[0]) < 2:
+            continue
+        tm, hand = (ow, True) if ow else (sg[5], False)
+        if out and out[-1][1] == tm and out[-1][2] == hand:
+            out[-1] = (pd_concat([out[-1][0], sg[0]]), tm, hand)
+        else:
+            out.append((sg[0], tm, hand))
+    return out or None
+
+
+def pd_concat(xs):
+    import pandas as pd
+    return pd.concat(xs)
 
 
 def fix_pieces(gq, tid, entries, others):
@@ -786,7 +882,9 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             team[key] = "b" if is_b else ("r" if tall else "w")
     # team fixes made by clicking dots on the /rink page (track key "part:tid" -> team)
     (out / "rules_team.json").write_text(json.dumps({f"{k[0]}:{k[1]}": v for k, v in team.items()}))
-    fixes, timed = load_fixes(DATA / "games" / game_id / "rink")
+    fixes, timed, clicks = load_fixes(DATA / "games" / game_id / "rink")
+    ours_l = "b" if str(game.get("team_color", "white")).startswith("b") else "w"
+    them_l = "w" if ours_l == "b" else "b"
     learn = learn_teams(game_id, team, fixes, feats, hmed, colors or {}, out)
     for k_, v_ in learn.pop("changed").items():
         team[k_] = v_
@@ -803,6 +901,19 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
         stem = pathlib.Path(p["file"]).stem
         tr = pd.read_csv(DATA / "out" / stem / "tracks.csv", usecols=["frame", "track_id", "x1", "y1", "x2", "y2"])
         tm = pd.read_csv(DATA / "out" / stem / "teams.csv").set_index("track_id")["team"]
+        samp = {}   # the swap check's model looks per track (frames, probabilities), for stretch coloring
+        sp_ = DATA / "out" / stem / "team_samples.npz"
+        letters = {}
+        if sp_.exists():
+            z = np.load(sp_)
+            cls_ = [str(c) for c in z["classes"]]
+            letters = {l_: cls_.index(c) for l_, c in ((ours_l, "ours"), (them_l, "them"), ("r", "ref"), ("g", "goalie")) if c in cls_}
+            o_ = np.argsort(z["tid"], kind="stable")
+            tids, frs_, P_ = z["tid"][o_], z["frame"][o_], z["P"][o_].astype(np.float32)
+            bnd = np.flatnonzero(np.diff(tids)) + 1
+            for a_, b_ in zip(np.r_[0, bnd], np.r_[bnd, len(tids)]):
+                q = np.argsort(frs_[a_:b_])
+                samp[int(tids[a_])] = (frs_[a_:b_][q], P_[a_:b_][q])
         st = tr.track_id.map(tm).fillna("u") == "stands"
         on_ice = tr.track_id.map(lambda t_: ymed.get((i, t_), 99.0) < W - 0.5)
         tr = tr[~st | on_ice]
@@ -847,13 +958,15 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             if len(gq0) < 2:
                 continue
             key = f"{i}:{tid}"
-            ps = fix_pieces(gq0, tid, timed[key], tr) if key in timed else None
+            ps = stretch_colors(gq0, tid, clicks[key], tr, samp.get(tid), letters) if key in clicks else None
             if ps is None:
-                ps = [(gq0, fixes.get(key))]
-            elif len(ps) > 1:
-                split_keys[key] = [[round(float(q.mt.iloc[0]), 2), round(float(q.mt.iloc[-1]), 2), tm] for q, tm in ps]
-            for gq, fx in ps:
-                tm = fx or team.get((i, tid), "w")
+                ps = fix_pieces(gq0, tid, timed[key], tr) if key in timed else None
+                ps = [(q, tm_, True) for q, tm_ in ps] if ps else [(gq0, fixes.get(key), key in fixes)]
+            if len(ps) > 1:
+                split_keys[key] = [[round(float(q.mt.iloc[0]), 2), round(float(q.mt.iloc[-1]), 2), tm_] for q, tm_, _ in ps]
+            for gq, tm_, hand in ps:
+                fx = tm_ if hand else None
+                tm = tm_ or team.get((i, tid), "w")
                 spans[key] = [min(spans.get(key, [1e9])[0], round(float(gq.mt.iloc[0]), 2)), max(spans.get(key, [0, -1])[1], round(float(gq.mt.iloc[-1]), 2))]
                 if fx and key in timed:
                     eff[key] = max([eff.get(key, (0, tm)), (float(gq.mt.iloc[-1] - gq.mt.iloc[0]), tm)])
