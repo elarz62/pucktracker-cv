@@ -391,7 +391,8 @@ def predict(game_id: str, jersey: str) -> dict:
 CUT_P = 0.6          # a sample counts toward a team when the model is at least this sure
 CUT_RUN = 3          # samples (half a second apart) in a row before a team stretch counts
 CUT_RUN_P = 0.75     # and the stretch's average certainty
-CUT_STRICT = {"blue"}   # jerseys whose model is still weak (blue: one game of sorts, false cuts on navy kids): demand longer, surer stretches
+CUT_MIN_IOU = 0.15   # a cut needs a real crossing: the track's box overlapping another this much
+CUT_STRICT = set()   # 2026-12-30: blue retrained on 445 Dec 28 sorts; normal mode cut 19 of 20 checked swaps right (brightness: about half)
 
 
 def team_runs(P, classes, cut_p=CUT_P, cut_run=CUT_RUN, cut_run_p=CUT_RUN_P):
@@ -436,7 +437,7 @@ def flip_count(P, classes, th=0.7):
 
 
 @app.function(image=image, gpu="L4", volumes={str(DATA): vol}, cpu=8, memory=65536, timeout=3 * 3600)
-def teamcut(game_id: str, part: int, jersey: str, apply: bool = False, strict: bool = None) -> dict:
+def teamcut(game_id: str, part: int, jersey: str, apply: bool = False, strict: bool = None, bright: bool = False) -> dict:
     """Team-aware swap re-check for one game part. The tracker sometimes hands a box from one kid to another
     when they cross; when the two kids are on different teams the track changes team partway through.
     Look at every track twice a second with the team model, find tracks that hold one team for a while and
@@ -508,6 +509,31 @@ def teamcut(game_id: str, part: int, jersey: str, apply: bool = False, strict: b
         for k in range(0, len(X), 512):
             out.append(torch.softmax(head(m(prep(X[k:k + 512]))).float(), 1).cpu().numpy())
     P = np.concatenate(out)
+    bstat = None
+    if bright:
+        # chest brightness splits a light team from a dark one far better than the model can (Dec 28: navy about
+        # 40, white about 150). Keep the model's player/ref/other call, and let brightness split the player
+        # share between ours and them where it is clear. Threshold per game (Otsu on player crops), and which
+        # side is ours comes from the model's own average.
+        # median, not mean: a navy jersey's white crest or a white jersey's red stripes don't move it
+        gray = np.median(X[:, int(CH * 0.22):int(CH * 0.55), int(CW * 0.3):int(CW * 0.7)].astype(np.float32).mean(axis=3).reshape(len(X), -1), axis=1)
+        io, it = classes.index("ours"), classes.index("them")
+        pl = P[:, io] + P[:, it]
+        v = gray[pl > 0.6]
+        cand = np.arange(40, 200, 2.0)
+        sc = [(v < c).mean() * (v >= c).mean() * (v[v >= c].mean() - v[v < c].mean()) ** 2 if 0 < (v < c).sum() < len(v) else 0 for c in cand]
+        thr = float(cand[int(np.argmax(sc))])
+        dark = gray < thr
+        ours_dark = P[dark & (pl > 0.6), io].mean() > P[~dark & (pl > 0.6), io].mean()
+        lo, hi = v[v < thr], v[v >= thr]
+        gap = float(hi.mean() - lo.mean()) if len(lo) and len(hi) else 0.0
+        if gap > 35:
+            s_ = max(gap / 8, 4.0)
+            pdk = 1 / (1 + np.exp((gray - thr) / s_))          # how dark, 0..1
+            po = pdk if ours_dark else 1 - pdk
+            P = P.copy()
+            P[:, io], P[:, it] = pl * po, pl * (1 - po)
+        bstat = {"threshold": thr, "gap": round(gap, 1), "ours_dark": bool(ours_dark), "used": gap > 35}
     per = {}
     for j, (t, fr) in enumerate(keys):
         per.setdefault(t, []).append((fr, j))
@@ -535,7 +561,7 @@ def teamcut(game_id: str, part: int, jersey: str, apply: bool = False, strict: b
                 after += 1
                 t_after += dur
             continue
-        bounds = []
+        bounds, ious = [], []
         for (ca, a0, a1), (cb, b0, b1) in zip(runs[:-1], runs[1:]):
             fa, fb = int(frs[a1]), int(frs[b0])
             best, cut = 0.05, (fa + fb + 1) // 2
@@ -557,7 +583,28 @@ def teamcut(game_id: str, part: int, jersey: str, apply: bool = False, strict: b
                 if iou.max() > best:
                     best, cut = float(iou.max()), fr
             bounds.append(int(cut))
+            ious.append(best)
             look.append((t, rows[max(a0, a1 - 3):a1 + 1], rows[b0:b0 + 4], ca, cb, cut, best))
+        # cut only where the box really crossed another one. Without a crossing the team evidence is flickering
+        # (Dec 28: every by-eye false cut had no overlap; real swaps overlapped 0.15 to 0.8)
+        keep_b = [j for j, (fr_, bst) in enumerate(zip(bounds, ious)) if bst >= CUT_MIN_IOU]
+        if not keep_b:
+            look = look[:len(look) - len(bounds)]
+            if is_player and dur >= 2 and flip_count(Pt, classes):
+                after += 1
+                t_after += dur
+            continue
+        if len(keep_b) < len(bounds):
+            look = look[:len(look) - len(bounds)] + [lk for j, lk in enumerate(look[len(look) - len(bounds):]) if j in keep_b]
+            groups, cur = [], [runs[0]]
+            for j in range(1, len(runs)):
+                if j - 1 in keep_b:
+                    groups.append(cur)
+                    cur = []
+                cur.append(runs[j])
+            groups.append(cur)
+            runs = [(max(g_, key=lambda r_: r_[2] - r_[1])[0], g_[0][1], g_[-1][2]) for g_ in groups]
+            bounds = [bounds[j] for j in keep_b]
         pieces = []
         edges = [-10 ** 9] + bounds + [10 ** 9]
         for k, (c, a0, a1) in enumerate(runs):
@@ -575,7 +622,8 @@ def teamcut(game_id: str, part: int, jersey: str, apply: bool = False, strict: b
     res = {"part": part, "samples": len(X), "tracks_checked": len(per), "cut_tracks": len(cuts),
            "new_pieces": sum(len(v) - 1 for v in cuts.values()), "player_tracks": n_tr,
            "flips_before": before, "flips_after": after,
-           "flip_time_before_pct": round(100 * t_before / max(t_all, 1), 2), "flip_time_after_pct": round(100 * t_after / max(t_all, 1), 2)}
+           "flip_time_before_pct": round(100 * t_before / max(t_all, 1), 2), "flip_time_after_pct": round(100 * t_after / max(t_all, 1), 2),
+           "bright": bstat}
     (od / "teamcut.json").write_text(json.dumps({"applied": bool(apply), "fps": fps, "stats": res,
                                                   "cuts": {str(k): v for k, v in cuts.items()}}))
     if apply:
