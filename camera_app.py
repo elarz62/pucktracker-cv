@@ -40,7 +40,7 @@ SPOTS = {
 }
 # settings that are about the camera or the rink, not colors: the fit and the checks fill these in
 GEOM = {"C", "k1", "k2", "blue", "doty", "goal", "refs", "dot_y_min", "near_boards_y", "goal_map", "bench_zones",
-        "far_blue", "goal_lines", "calib_goal"}
+        "end_squeeze", "far_blue", "goal_lines", "calib_goal"}
 
 
 def gdir(game_id):
@@ -405,7 +405,7 @@ def tune(game_id: str, rdir: pathlib.Path) -> dict:
     X, Y, GL = np.array(xs), np.array(ys), np.array(gs, bool)
     sx, ax = np.sign(X), np.abs(X)
     raw = sx * np.where(ax <= 25, ax * b / 25, b + (ax - 25) * (g - b) / 64)
-    out = {"end_squeeze": end_squeeze(raw, Y, b, g)}
+    out = {}
     # near boards: bench rows make a spike in how many dots sit at each depth near the near boards
     h, e = np.histogram(Y, bins=np.arange(-46, -27, 1.0))
     base = max(np.median(h[e[:-1] >= -34]), 1)
@@ -444,6 +444,12 @@ def tune(game_id: str, rdir: pathlib.Path) -> dict:
         peak = e[int(np.argmax(k))] + 0.5
         out["goal_map"] = round(float(min(95.0, max(60.0, b + (peak - b) * 64 / 60))), 1)
         out["goalie_peak_raw"] = round(float(peak), 1)
+    # ends, per side and per 5 ft across: pull a stretched corner in so the farthest dots reach the end boards.
+    # Reads the build's raw rows from before the board clamp (the dots themselves are already clamped).
+    er = rd / "end_rows.npz"
+    if er.exists():
+        d = np.load(er)
+        out["end_squeeze"] = end_squeeze(d["X"].astype(float), d["Y"].astype(float), b, out.get("goal_map", g))
     # benches, penalty box and fans at the glass along the near boards. Two sources, combined:
     # 1. the stretches the person marked in the setup dialog (seed.json "benches", rink-diagram feet)
     # 2. a finder: per 4 ft stretch, rows at the boards (4 ft inside the cutoff and 6 ft behind it) against rows

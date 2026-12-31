@@ -1098,9 +1098,14 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     def put(t, row):
         frames.setdefault(int(round(t * 12)), []).append(row)
 
+    end_x, end_y = [], []
     for k, s in enumerate(segs):
         if dot[k] not in keep_dot:
             continue
+        if s["team"] in ("w", "b", "r"):   # raw spots past the blue lines, before the end squeeze and board clamp
+            m_ = np.abs(np.asarray(s["X"], float)) > b
+            end_x.append(np.asarray(s["X"], float)[m_][::3])
+            end_y.append(np.asarray(s["Y"], float)[m_][::3])
         sx, sy = to_std(s["X"], s["Y"])
         d = dot[k]
         for t_, x_, y_, bx_ in zip(s["t"], sx, sy, s["B"]):   # measured rows also carry the tracker box (1080p px)
@@ -1260,6 +1265,9 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     meta = {"game": game_id, "goalies": goalie_dots, "goalie_spans": gspans, "duration": duration, "minutes": nmin, "k1": k1[0], "k2": k1[1],
             "dims": {"W": W, "blue": b, "doty": dy, "goal": g},
             "near_y": cfg.get("near_boards_y"), "dot_y_min": cfg.get("dot_y_min", -W - 1.5), "link_s": link_s, "hold_end_s": hold_end_s, "fixed": fixed_dots, "built": __import__("time").time()}
+    if end_x:   # camera_app.tune measures the end squeeze from these
+        np.savez_compressed(out / "end_rows.npz", X=np.concatenate(end_x).astype("float32"),
+                            Y=np.concatenate(end_y).astype("float32"))
     (out / "meta.json").write_text(json.dumps(meta))
     src = [s for r in res for s in r["src"]]
     return {"camera_samples": len(cam), "good_pct": round(100 * float(cam_good.mean()), 1),
