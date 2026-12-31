@@ -356,6 +356,37 @@ def bench_finder(X, Y, e, bw=4.0, k=2.5, pad=2.0, gap=4.0, xlim=64.0):
     return zones
 
 
+def board_x(y):
+    """Where the end boards are, in rink-diagram feet, at side-to-side position y (28 ft corners)."""
+    import numpy as np
+    ay = np.minimum(np.abs(np.asarray(y, float)), 42.5)
+    return np.where(ay <= 14.5, 100.0, 72 + np.sqrt(np.maximum(28.0 ** 2 - (ay - 14.5) ** 2, 0)))
+
+
+def end_squeeze(X, Y, b, g, q=99.0, n_min=200):
+    """Per end and per 5 ft of side-to-side position, how much to pull the end zones in so the farthest dots land
+    at the end boards. The camera fit can stretch one corner (Haverhill Blue 2026-12-30: far right corner dots ran
+    to 105-120 ft, a kid 25 ft in front of the net showed behind it). Only pulls in, never pushes out, since players
+    do not always reach the near corners. X, Y raw ft. Returns {"y": [...], "-1": [k...], "1": [k...]}."""
+    import numpy as np
+    X, Y = np.asarray(X, float), np.asarray(Y, float)
+    ax, sx = np.abs(X), np.sign(X)
+    std = np.where(ax <= g, 25 + (ax - b) * 64 / (g - b), 89 + (ax - g) * 64 / (g - b))
+    ys = np.arange(-37.5, 40, 5.0)
+    out = {"y": ys.tolist()}
+    for s in (-1, 1):
+        ks = []
+        for yc in ys:
+            m = (sx == s) & (np.abs(Y - yc) <= 5) & (ax > b)
+            if m.sum() < n_min:
+                ks.append(1.0)
+                continue
+            far = float(np.percentile(std[m], q))
+            ks.append(round(float(min(1.0, (board_x(yc) - 1 - 25) / max(far - 25, 1e-6))), 3))
+        out[str(s)] = ks
+    return out
+
+
 def tune(game_id: str, rdir: pathlib.Path) -> dict:
     """Measure the near boards, bench doors and end-zone depth from the first build's dots."""
     import numpy as np
@@ -374,7 +405,7 @@ def tune(game_id: str, rdir: pathlib.Path) -> dict:
     X, Y, GL = np.array(xs), np.array(ys), np.array(gs, bool)
     sx, ax = np.sign(X), np.abs(X)
     raw = sx * np.where(ax <= 25, ax * b / 25, b + (ax - 25) * (g - b) / 64)
-    out = {}
+    out = {"end_squeeze": end_squeeze(raw, Y, b, g)}
     # near boards: bench rows make a spike in how many dots sit at each depth near the near boards
     h, e = np.histogram(Y, bins=np.arange(-46, -27, 1.0))
     base = max(np.median(h[e[:-1] >= -34]), 1)
@@ -537,7 +568,7 @@ def retune(game_id: str, slug: str) -> dict:
     vol.reload()
     rdir = DATA / "rinks" / slug
     rink = json.loads((rdir / "rink.json").read_text())
-    for k in ("goal_map", "dot_y_min", "near_boards_y", "bench_zones"):   # measure from an untrimmed build
+    for k in ("goal_map", "dot_y_min", "near_boards_y", "bench_zones", "end_squeeze"):   # measure from an untrimmed build
         rink.pop(k, None)
     (rdir / "rink.json").write_text(json.dumps(rink, indent=1))
     vol.commit()
@@ -550,6 +581,25 @@ def retune(game_id: str, slug: str) -> dict:
     vol.commit()
     modal.Function.from_name("pucktracker-ingest", "finish_rink").remote(game_id, only_produce=True)
     set_status(game_id, tuned=tuned)
+    return tuned
+
+
+@app.function(image=image, volumes={str(DATA): vol}, cpu=4, timeout=3600)
+def retune_game(game_id: str) -> dict:
+    """The page's "Re-measure ends and benches": retune for the rink this game was played at (cents, no new fit)."""
+    vol.reload()
+    game = load_game(game_id)
+    reg = json.loads((DATA / "rinks" / "rinks.json").read_text())
+    ent = reg.get(rink_key(game))
+    if not ent:
+        raise ValueError("This rink was set up by hand, not from the page. Use Redo camera setup instead.")
+    set_status(game_id, state="running", step="Re-measuring the ends, near boards and benches", pct=50, started=time.time())
+    try:
+        tuned = retune.local(game_id, ent["refs"])
+    except Exception as e:
+        set_status(game_id, state="failed", error=str(e)[:300])
+        raise
+    set_status(game_id, state="done", step="Re-measured", pct=100, tuned=tuned)
     return tuned
 
 

@@ -821,12 +821,29 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
     # (Sarah Duval: net base and goalie measure ~82 when the fit says 89), so dots stretch from here.
     g = cfg.get("goal_map", g)
 
-    def to_std(X, Y):
+    esq = cfg.get("end_squeeze")   # per end and side-to-side position: pull a stretched corner in (camera_app.tune)
+
+    def to_std(X, Y, inside=True):
+        X, Y = np.asarray(X, float), np.asarray(Y, float)
         ax, s = np.abs(X), np.sign(X)
         xs = np.where(ax <= b, ax * 25 / b, np.where(ax <= g, 25 + (ax - b) * 64 / (g - b), 89 + (ax - g) * 64 / (g - b)))
         ay = np.abs(Y)
         ys = np.where(ay <= dy, ay * 22 / dy, 22 + (ay - dy) * (20.5 / (W - dy)))
-        return s * xs, np.sign(Y) * ys
+        ys = np.sign(Y) * ys
+        if esq:
+            k = np.where(s < 0, np.interp(ys, esq["y"], esq["-1"]), np.interp(ys, esq["y"], esq["1"]))
+            xs = np.where(xs > 25, 25 + (xs - 25) * k, xs)
+        if inside:
+            # a dot can't be outside the boards: what's left past them (fit error, a fan at the glass) is put
+            # 1 ft inside, at the same side-to-side spot, or on the corner curve
+            ays = np.minimum(np.abs(ys), 41.5)
+            cx, cy = xs - 72, ays - 14.5
+            r = np.hypot(cx, cy)
+            corner = (xs > 72) & (ays > 14.5) & (r > 27)
+            xs = np.where(corner, 72 + cx * 27 / np.maximum(r, 1e-6), np.minimum(xs, 99))
+            ays = np.where(corner, 14.5 + cy * 27 / np.maximum(r, 1e-6), ays)
+            ys = np.sign(ys) * ays
+        return s * xs, ys
 
     # master-timeline camera samples
     cam = []  # (mt, pose(4), good)
@@ -1235,7 +1252,7 @@ def produce(game_id, game, res, fps, out, link_s, hold_end_s, colors=None, min_l
             pts = w[ok, :2] / w[ok, 2:]
             pts = pts[(np.abs(pts[:, 0]) < 300) & (np.abs(pts[:, 1]) < 200)]
             if len(pts) > 2:
-                sx, sy = to_std(np.clip(pts[:, 0], -150, 150), np.clip(pts[:, 1], -80, 80))
+                sx, sy = to_std(np.clip(pts[:, 0], -150, 150), np.clip(pts[:, 1], -80, 80), inside=False)
                 fp.append(np.round(np.c_[sx, sy], 1).tolist())
             else:
                 fp.append([])

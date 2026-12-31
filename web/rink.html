@@ -31,7 +31,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   .stage>.pane:last-child{order:4}.wrap>.rec{order:5}.wrap>.notes{order:6}}
 @media (max-width:700px){
   /* phones: leave out the model and training details and the long how-to text */
-  header .sub,#learnState,#trainBox,#tRelearn,.notes,#recState,.pane .tools.hint{display:none!important}
+  header .sub,#learnState,#trainBox,#tRelearn,#tRetune,#tRecam,.notes,#recState,.pane .tools.hint{display:none!important}
   .transport{position:sticky;top:0;z-index:5;padding:8px 10px;gap:8px 12px}
   .transport .opts{gap:4px 12px;font-size:13px}}
 .pane{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;display:grid;gap:8px;min-width:0}
@@ -181,6 +181,8 @@ dialog.add::backdrop{background:rgba(10,15,20,.55)}
         <a class="tool" id="sortLink" href="/sort" style="text-decoration:none">Sort players</a>
         <a class="tool" id="coachLink" href="/coach" style="text-decoration:none">Coaching moments</a>
         <button class="tool" id="tRelearn" title="Retrain the team-color model with every fix so far">Relearn colors</button>
+        <button class="tool" id="tRetune" hidden title="Measure the ends, near boards and benches again from this game's dots, then rebuild. A few minutes, no new camera fit.">Re-measure ends and benches</button>
+        <button class="tool" id="tRecam" title="Click the rink lines again on a still and refit the camera for this rink. About an hour.">Redo camera setup</button>
         <span class="status" id="learnState"></span>
       </div>
       <div class="train" id="trainBox" hidden aria-live="polite"></div>
@@ -287,8 +289,19 @@ async function loadGame(id){
   vid.removeAttribute('src'); vid.load();   // close the old game's stream before opening the new one
   META=await r.json(); GOALIES=new Set(META.goalies||[]); GSPANS=META.goalie_spans||{}; vid.src=`/video/${id}/master.mp4`; scrub.max=META.duration;
   if(START_T>0){const t0=START_T; START_T=0; vid.addEventListener('loadedmetadata',()=>{vid.currentTime=t0; draw()},{once:true})}
-  getMin(0); draw(); showLearn(); showTraining(id);
+  getMin(0); draw(); showLearn(); showTraining(id); showRinkTools(id);
 }
+async function showRinkTools(id){ const b=document.getElementById('tRetune'); b.hidden=true;
+  try{ const c=await (await fetch(`/api/games/${id}/camera?v=${Date.now()}`)).json(); if(GAME===id) b.hidden=!c.page_rink }catch(_){} }
+document.getElementById('tRetune').onclick=async()=>{ const id=GAME;
+  if(!confirm('Re-measure where the ends, near boards and benches are from this game, then rebuild the rink view? About 5 minutes.')) return;
+  const r=await fetch(`/api/games/${id}/camera/retune`,{method:'POST'}); if(!r.ok){alert((await r.json().catch(()=>({}))).detail||'Could not start'); return}
+  camPanel(id) };
+document.getElementById('tRecam').onclick=async()=>{ const id=GAME;
+  if(!confirm('Redo the camera setup for this rink? You click the lines on one still, then the refit and rebuild run on their own (about an hour). The current setup stays until the new one finishes.')) return;
+  let c={}; try{c=await (await fetch(`/api/games/${id}/camera?v=${Date.now()}`)).json()}catch(_){}
+  if(c.state==='running'){camPanel(id); return}
+  if((c.frames||[]).length) camDialog(id,c.frames); else { await fetch(`/api/games/${id}/camera/frames`,{method:'POST'}); camPanel(id) } };
 async function showLearn(){const el=document.getElementById('learnState'); try{const r=await fetch(`/api/games/${GAME}/rink/learn?v=${Date.now()}`); if(!r.ok){el.textContent='';return} const L=await r.json();
   el.textContent=`Team model: learned from ${L.fixes} of your fixes and ${L.tags} jersey tags`+(L.learned_right_pct?`, our players colored right ${L.rules_right_pct}% → ${L.learned_right_pct}%.`:'.')}catch(_){el.textContent=''}}
 document.getElementById('tRelearn').onclick=async()=>{const btn=document.getElementById('tRelearn'), el=document.getElementById('learnState'); const before=META&&META.built;
@@ -743,7 +756,7 @@ async function camPanel(id){ clearTimeout(camTimer); const el=document.getElemen
     camTimer=setTimeout(()=>camPanel(id),30000); return }
   if(c.state==='done'){ el.innerHTML=`<h3>Camera set up ✓</h3><p class="status">This rink is ready, and later games here will skip this step. Loading the rink view…</p>`; await loadTabs(); setTimeout(()=>loadGame(id),1500); return }
   const ready=(c.frames||[]).length>0;
-  el.innerHTML=`<h3>Set up the camera for this rink</h3><p class="status">This rink is new, so its camera needs a one-time setup before the rink view can be built. You click up to 8 spots on one still (about a minute), check the lines, and the rest runs on its own. Every later game at this rink skips this step.</p>
+  el.innerHTML=`<h3>Set up the camera for this rink</h3><p class="status">${c.page_rink||c.tuned?'Redo the camera fit for this rink.':'This rink is new, so its camera needs a one-time setup before the rink view can be built.'} You click up to 8 spots on one still (about a minute), check the lines, and the rest runs on its own. Every later game at this rink skips this step.</p>
     ${c.state==='failed'?`<p class="status" style="color:#c62828">The last setup stopped: ${String(c.error||'').replace(/</g,'&lt;')}. Try again, maybe on a different still.</p>`:''}
     <button class="tool" id="camGo" ${ready?'':'disabled'}>${ready?'Set up camera':'Getting stills from the game…'}</button>`;
   if(ready) document.getElementById('camGo').onclick=()=>camDialog(id,c.frames); else camTimer=setTimeout(()=>camPanel(id),20000);

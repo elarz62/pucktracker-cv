@@ -727,6 +727,12 @@ def web():
         st = json.loads(cam_read(game_id, "status.json") or b"{}")
         st["frames"] = json.loads(cam_read(game_id, "frames.json") or b"[]")
         st["sheet"] = cam_read(game_id, "sheet.jpg") is not None
+        try:   # set up from the page (so it can be re-measured), not one of the hand-calibrated rinks
+            reg = json.loads(b"".join(vol.read_file("rinks/rinks.json")))
+            g_ = json.loads(b"".join(vol.read_file(f"games/{game_id}/game.json")))
+            st["page_rink"] = any(v.get("from_game") == game_id or v.get("refs") == g_.get("refs") for v in reg.values())
+        except Exception:
+            st["page_rink"] = False
         return JSONResponse(st, headers={"Cache-Control": "no-store"})
 
     @api.get("/api/games/{game_id}/camera/img/{name}.jpg")
@@ -758,6 +764,31 @@ def web():
         if st.get("state") == "running" and time.time() - st.get("t", 0) < 2 * 3600:
             raise HTTPException(409, "The camera setup is already running.")
         modal.Function.from_name("pucktracker-camera", "setup").spawn(game_id, b["frame"], b.get("points") or {})
+        return {"ok": True}
+
+    def cam_busy(game_id):
+        st = json.loads(cam_read(game_id, "status.json") or b"{}")
+        if st.get("state") == "running" and time.time() - st.get("t", 0) < 2 * 3600:
+            raise HTTPException(409, "The camera setup is already running.")
+
+    @api.post("/api/games/{game_id}/camera/retune")
+    def camera_retune(game_id: str, req: Request):
+        """Re-measure the ends, near boards and benches from this game's dots, then rebuild (no new camera fit)."""
+        check(req)
+        if game_id not in game_ids():
+            raise HTTPException(404)
+        cam_busy(game_id)
+        modal.Function.from_name("pucktracker-camera", "retune_game").spawn(game_id)
+        return {"ok": True}
+
+    @api.post("/api/games/{game_id}/camera/frames")
+    def camera_frames(game_id: str, req: Request):
+        """Stills for a camera setup redo on a game that never had one."""
+        check(req)
+        if game_id not in game_ids():
+            raise HTTPException(404)
+        cam_busy(game_id)
+        modal.Function.from_name("pucktracker-camera", "frames").spawn(game_id)
         return {"ok": True}
 
     @api.get("/rink")
