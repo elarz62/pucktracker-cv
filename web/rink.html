@@ -405,7 +405,6 @@ function draw(){
   for(const p of ps){const a=X.f(p[1],p[2]); ctx.globalAlpha=p[4]?0.45:1; ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(5*R.k,1.6*X.sc),0,7);
     ctx.fillStyle=teamColor(p[3]); ctx.fill(); ctx.lineWidth=1.6*R.k; ctx.strokeStyle=p[3]==='w'?css('--usring'):'rgba(255,255,255,.9)'; if(p[4]) ctx.setLineDash([3*R.k,2*R.k]); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha=1;
     if(isGoalie(p[0])){ctx.fillStyle=p[3]==='w'?'#17202a':'#fff'; ctx.font=`700 ${Math.max(9*R.k,1.9*X.sc)}px Inter, sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('G',a[0],a[1]+.5*R.k); ctx.textBaseline='alphabetic'}
-    if(DOTFIX[p[0]]||(META&&META.fixed&&META.fixed[p[0]])){ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(5*R.k,1.6*X.sc)+2.5*R.k,0,7); ctx.strokeStyle='#22a35a'; ctx.lineWidth=1.6*R.k; ctx.stroke()}
     if(p[3]==='w')nW++; if(p[3]==='b')nB++;
     if(p[0]===HOV){ctx.beginPath(); ctx.arc(a[0],a[1],Math.max(5*R.k,1.6*X.sc)+5*R.k,0,7); ctx.strokeStyle=css('--pen'); ctx.lineWidth=3*R.k; ctx.stroke();
       ctx.fillStyle=css('--fg'); ctx.font=`600 ${12*R.k}px Inter, sans-serif`; ctx.textAlign='left'; ctx.fillText(String(p[0]),a[0]+10*R.k,a[1]-8*R.k)}}
@@ -427,8 +426,9 @@ function draw(){
       const col=p[3]==='w'?'#ffffff':p[3]==='b'?'#2f6fe0':p[3]==='r'?'#f2b705':'#9aa3ad';
       vc.lineWidth=(hot?3.5:1.6)*V.k; vc.strokeStyle='rgba(0,0,0,.55)'; vc.strokeRect(x1*sx,y1*sy,(x2-x1)*sx,(y2-y1)*sy);
       vc.strokeStyle=col; vc.lineWidth=(hot?2.5:1)*V.k; vc.strokeRect(x1*sx,y1*sy,(x2-x1)*sx,(y2-y1)*sy);
-      const lab=String(p[0]), tw=vc.measureText(lab).width+6*V.k;
-      vc.fillStyle=hot?css('--pen'):'rgba(0,0,0,.6)'; vc.fillRect(x1*sx,y1*sy-14*V.k,tw,14*V.k);
+      // a fixed dot (one you clicked) gets a green number tag on its box, so it's gone when boxes are off
+      const fx=DOTFIX[p[0]]||(META&&META.fixed&&META.fixed[p[0]]), lab=String(p[0])+(fx?' ✓':''), tw=vc.measureText(lab).width+6*V.k;
+      vc.fillStyle=hot?css('--pen'):fx?'rgba(25,135,70,.9)':'rgba(0,0,0,.6)'; vc.fillRect(x1*sx,y1*sy-14*V.k,tw,14*V.k);
       vc.fillStyle=hot?'#000':'#fff'; vc.fillText(lab,x1*sx+3*V.k,y1*sy-1*V.k)}}
   if(okMap&&document.getElementById('oLines').checked&&cam.H){
     const H=cam.H, sx=V.w/1920, sy=V.h/1080, sm=rinkShapes(META.dims);
